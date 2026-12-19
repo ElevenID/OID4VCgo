@@ -1,4 +1,4 @@
-// Package openbao adapts an OpenBao Transit AEAD key to sealing.Sealer.
+// Package openbao adapts OpenBao Transit keys to sealing.Sealer and crypto.Signer.
 // The caller supplies its authenticated client; this package neither
 // manages credentials nor exports key material.
 package openbao
@@ -17,7 +17,7 @@ import (
 // object. Implementations must return an error for an unsuccessful request.
 // Paths are relative to the API root, without a leading slash or /v1 prefix.
 // The caller is responsible for TLS, authentication and request timeouts.
-// The function must be safe for concurrent calls if the Sealer is shared.
+// The function must be safe for concurrent calls if an adapter is shared.
 type WriteFunc func(ctx context.Context, path string, data map[string]any) (map[string]any, error)
 
 type sealer struct {
@@ -35,19 +35,26 @@ var _ sealing.SealerContext = (*sealer)(nil)
 // OpenBao authenticates additional data and manages ciphertext versions.
 // Provisioning and verifying key configuration are the operator's responsibility.
 func NewSealer(write WriteFunc, mount, key string) (sealing.SealerContext, error) {
-	if write == nil || !validSegment(key) {
-		return nil, errors.New("openbao: invalid writer or key")
-	}
-	for _, segment := range strings.Split(mount, "/") {
-		if !validSegment(segment) {
-			return nil, errors.New("openbao: invalid transit mount")
-		}
+	if err := validateTarget(write, mount, key); err != nil {
+		return nil, err
 	}
 	return &sealer{
 		write:       write,
 		encryptPath: mount + "/encrypt/" + key,
 		decryptPath: mount + "/decrypt/" + key,
 	}, nil
+}
+
+func validateTarget(write WriteFunc, mount, key string) error {
+	if write == nil || !validSegment(key) {
+		return errors.New("openbao: invalid writer or key")
+	}
+	for segment := range strings.SplitSeq(mount, "/") {
+		if !validSegment(segment) {
+			return errors.New("openbao: invalid transit mount")
+		}
+	}
+	return nil
 }
 
 func validSegment(s string) bool {
