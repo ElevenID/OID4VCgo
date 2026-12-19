@@ -214,7 +214,12 @@ type SealedMessage struct {
 	PartyUInfo, PartyVInfo []byte
 	Protected              string
 	IV, Ciphertext, Tag    []byte
+	compact                string
 }
+
+// Compact returns the original compact JWE for providers that accept
+// the full wire message. It preserves the exact authenticated header.
+func (m SealedMessage) Compact() string { return m.compact }
 
 // DecryptWith checks the compact JWE before calling open, then applies
 // bounded decompression only to authenticated plaintext.
@@ -272,7 +277,7 @@ func DecryptWith(compact string, maxBytes, maxInflated int, open func(SealedMess
 	}
 	plaintext, err := open(SealedMessage{
 		EphemeralPublicKey: senderPub, Enc: Enc(encStr), PartyUInfo: apu, PartyVInfo: apv,
-		Protected: encHeader, IV: iv, Ciphertext: ciphertext, Tag: tag,
+		Protected: encHeader, IV: iv, Ciphertext: ciphertext, Tag: tag, compact: compact,
 	})
 	if err != nil {
 		return nil, err

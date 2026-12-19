@@ -40,6 +40,7 @@ type RequestDecryptionKey struct {
 // EncryptedRequest holds the checked ECDH-ES inputs. Protected is the
 // original encoded header, used verbatim as AES-GCM additional data.
 // PartyUInfo, PartyVInfo, IV, Ciphertext and Tag are decoded octets.
+// Providers that open compact JWE directly can forward Compact() unchanged.
 type EncryptedRequest = jwe.SealedMessage
 
 type requestRecipient struct {

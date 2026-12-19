@@ -228,6 +228,9 @@ func TestRemoteRequestInterop(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := remoteKey(t, &priv.PublicKey, func(_ context.Context, m issuer.EncryptedRequest) ([]byte, error) {
+		if m.Compact() != compact {
+			t.Fatal("provider did not receive the original compact JWE")
+		}
 		if string(m.PartyUInfo) != "wallet" || string(m.PartyVInfo) != "issuer" {
 			t.Error("party information lost")
 		}
