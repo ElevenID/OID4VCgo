@@ -339,6 +339,11 @@ type CredentialConfigurationMetadata struct {
 	// type identifier (ProofTypeJWT, ProofTypeAttestation).
 	ProofTypesSupported map[string]ProofTypeConfiguration `json:"proof_types_supported,omitempty"`
 
+	// CredentialDefinition preserves the W3C credential_definition in
+	// issuer discovery. Context entries can be IRIs or JSON objects.
+	// This is opaque metadata, not validation or issuance support.
+	CredentialDefinition json.RawMessage `json:"credential_definition,omitempty"`
+
 	// VCT is credential/sdjwtvc's own format-specific metadata
 	// parameter (Appendix A.3.2): present when Format is
 	// credential/sdjwtvc.CredentialFormat, meaningless otherwise.
