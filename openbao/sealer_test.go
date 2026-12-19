@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/idfoundry/oid4vcgo/openbao"
 	"github.com/idfoundry/oid4vcgo/sealing"
-	"github.com/idfoundry/oid4vcgo/sealing/openbao"
 	"github.com/idfoundry/oid4vcgo/sealing/sealingtest"
 )
 
@@ -159,5 +159,23 @@ func TestRejectNoncanonicalCiphertext(t *testing.T) {
 		if _, err := s.Open([]byte(altered), nil); err == nil {
 			t.Error("accepted an alternative ciphertext encoding")
 		}
+	}
+}
+
+func TestCancelDuringCall(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s, err := openbao.NewSealer(func(got context.Context, _ string, _ map[string]any) (map[string]any, error) {
+		if got != ctx {
+			t.Error("request context was lost")
+		}
+		cancel()
+		return map[string]any{"plaintext": "AW9r"}, nil
+	}, "transit", "records")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.OpenContext(ctx, []byte("vault:v1:AA=="), nil); out != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("accepted plaintext after cancellation")
 	}
 }

@@ -55,7 +55,8 @@ func validSegment(s string) bool {
 		return false
 	}
 	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+		allowed := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.'
+		if !allowed {
 			return false
 		}
 	}
@@ -127,7 +128,7 @@ func (s *sealer) call(ctx context.Context, path, field, value string, additional
 		return "", err
 	}
 	data, err := s.write(ctx, path, map[string]any{
-		field: value,
+		field:             value,
 		"associated_data": base64.StdEncoding.EncodeToString(additionalData),
 	})
 	if ctxErr := ctx.Err(); ctxErr != nil {
