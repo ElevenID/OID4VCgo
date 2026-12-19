@@ -170,7 +170,7 @@ func (iss *Issuer) serveCredential(w http.ResponseWriter, r *http.Request, cfg C
 	if !ok {
 		return
 	}
-	req, err := iss.ParseCredentialRequest(body, r.Header.Get(headerContentType))
+	req, err := iss.ParseCredentialRequestContext(r.Context(), body, r.Header.Get(headerContentType))
 	if err != nil {
 		WriteError(w, err)
 		reportError(cfg.OnError, r, err)
@@ -382,7 +382,7 @@ func (iss *Issuer) DeferredCredentialHandler(cfg DeferredCredentialHandlerConfig
 		if !ok {
 			return
 		}
-		req, err := iss.ParseDeferredCredentialRequest(body, r.Header.Get(headerContentType))
+		req, err := iss.ParseDeferredCredentialRequestContext(r.Context(), body, r.Header.Get(headerContentType))
 		if err == nil {
 			// Checked before Resolve, so a malformed poll can't make
 			// the deployment issue.

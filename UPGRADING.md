@@ -7,6 +7,15 @@ that release's own breaking changes: see FAPIgo's UPGRADING.md for
 them. Entries start at v0.55.0; for earlier releases see
 CHANGELOG.md's BREAKING CHANGES sections.
 
+## Issuer request decryption keys
+
+For local keys, use named fields in `issuer.RequestDecryptionKey{KeyID: id,
+PrivateKey: key}`. Positional literals no longer compile. For a provider
+holding the key, call `issuer.NewRemoteRequestDecryptionKey` with its
+trusted P-256 public key and authenticated decryption function. The HTTP
+handlers pass the request context automatically. Custom handlers can use
+`ParseCredentialRequestContext` and `ParseDeferredCredentialRequestContext`.
+
 ## Production credential endpoints and FAPIgo signers
 
 OID4VCgo now requires FAPIgo v0.90.0.

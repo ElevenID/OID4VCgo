@@ -2,6 +2,7 @@ package issuer
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"net/http"
 
@@ -29,11 +30,17 @@ type wireDeferredCredentialRequest struct {
 // body may be at most MaxCredentialRequestBytes. Errors are *Error,
 // ready for WriteError.
 func (iss *Issuer) ParseDeferredCredentialRequest(body []byte, contentType string) (DeferredCredentialRequest, error) {
+	return iss.ParseDeferredCredentialRequestContext(context.Background(), body, contentType)
+}
+
+// ParseDeferredCredentialRequestContext is ParseDeferredCredentialRequest
+// with ctx passed to the request decryption provider.
+func (iss *Issuer) ParseDeferredCredentialRequestContext(ctx context.Context, body []byte, contentType string) (DeferredCredentialRequest, error) {
 	if len(body) > MaxCredentialRequestBytes {
 		return DeferredCredentialRequest{}, newError(ErrorInvalidCredentialRequest, http.StatusBadRequest,
 			fmt.Sprintf("deferred credential request exceeds %d bytes", MaxCredentialRequestBytes), nil)
 	}
-	plaintext, wasEncrypted, err := iss.DecryptRequestBody(body, contentType)
+	plaintext, wasEncrypted, err := iss.DecryptRequestBodyContext(ctx, body, contentType)
 	if err != nil {
 		return DeferredCredentialRequest{}, err
 	}

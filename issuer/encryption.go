@@ -1,6 +1,8 @@
 package issuer
 
 import (
+	"context"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"encoding/json"
@@ -29,14 +31,78 @@ type RequestDecryptionKey struct {
 	// uniquely identifies the key").
 	KeyID string
 
-	// PrivateKey is REQUIRED — a P-256 key, matching internal/jwe's own
-	// scope.
+	// PrivateKey is the local P-256 key. For keys held by an external
+	// provider, use NewRemoteRequestDecryptionKey instead.
 	PrivateKey *ecdsa.PrivateKey
+	remote     *requestRecipient
+}
+
+// EncryptedRequest holds the checked ECDH-ES inputs. Protected is the
+// original encoded header, used verbatim as AES-GCM additional data.
+// PartyUInfo, PartyVInfo, IV, Ciphertext and Tag are decoded octets.
+type EncryptedRequest = jwe.SealedMessage
+
+type requestRecipient struct {
+	public *ecdsa.PublicKey
+	open   func(context.Context, EncryptedRequest) ([]byte, error)
+}
+
+// NewRemoteRequestDecryptionKey binds kid and its trusted metadata key to
+// a provider for that specific P-256 key. Never select a provider or key
+// location from incoming header values. The provider must be safe for
+// concurrent use, honor ctx and authenticate the entire message before
+// returning plaintext. It performs ECDH-ES with the RFC 7518 §4.6.2 KDF
+// and AES-GCM, leaving any decompression to the issuer. No private key,
+// shared secret or content key needs to cross this boundary.
+func NewRemoteRequestDecryptionKey(kid string, pub *ecdh.PublicKey, open func(context.Context, EncryptedRequest) ([]byte, error)) (RequestDecryptionKey, error) {
+	if pub == nil || pub.Curve() != ecdh.P256() || open == nil {
+		return RequestDecryptionKey{}, fmt.Errorf("issuer: P-256 public key and request opener are required")
+	}
+	public, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pub.Bytes())
+	if err != nil {
+		return RequestDecryptionKey{}, fmt.Errorf("issuer: invalid request recipient: %w", err)
+	}
+	key := RequestDecryptionKey{KeyID: kid, remote: &requestRecipient{public: public, open: open}}
+	if err := key.validate(); err != nil {
+		return RequestDecryptionKey{}, err
+	}
+	return key, nil
+}
+
+func (k RequestDecryptionKey) publicKey() *ecdsa.PublicKey {
+	if k.remote != nil {
+		return k.remote.public
+	}
+	return &k.PrivateKey.PublicKey
+}
+
+func (k RequestDecryptionKey) open(ctx context.Context, m EncryptedRequest) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if k.remote == nil {
+		return jwe.OpenMessage(k.PrivateKey, m)
+	}
+	plain, err := k.remote.open(ctx, m)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		// Provider diagnostics may contain deployment or request data.
+		return nil, fmt.Errorf("issuer: request provider failed")
+	}
+	return plain, nil
 }
 
 func (k RequestDecryptionKey) validate() error {
 	if k.KeyID == "" {
 		return fmt.Errorf("key_id is required")
+	}
+	if k.remote != nil {
+		if k.PrivateKey != nil {
+			return fmt.Errorf("cannot combine a private_key and a remote provider")
+		}
+		return nil
 	}
 	if k.PrivateKey == nil {
 		return fmt.Errorf("private_key is required")
@@ -182,6 +248,12 @@ type ResponseEncryptionRequest struct {
 // credential_response_encryption parameter is included, to prevent it
 // being substituted by an attacker."
 func (iss *Issuer) DecryptRequestBody(body []byte, contentType string) (plaintext []byte, wasEncrypted bool, err error) {
+	return iss.DecryptRequestBodyContext(context.Background(), body, contentType)
+}
+
+// DecryptRequestBodyContext is DecryptRequestBody with ctx passed to the
+// selected request decryption provider.
+func (iss *Issuer) DecryptRequestBodyContext(ctx context.Context, body []byte, contentType string) (plaintext []byte, wasEncrypted bool, err error) {
 	if !isMediaType(contentType, jweContentType) {
 		if iss.cfg.RequestEncryption != nil && iss.cfg.RequestEncryption.Required {
 			return nil, false, newError(ErrorInvalidEncryptionParameters, 400, "this issuer requires an encrypted request", nil)
@@ -211,7 +283,9 @@ func (iss *Issuer) DecryptRequestBody(body []byte, contentType string) (plaintex
 
 	// The decrypted request may be no larger than an unencrypted one:
 	// a compressed one can't make the issuer allocate more.
-	plaintext, err = jwe.DecryptLimits(key.PrivateKey, string(body), jwe.MaxCompactBytes, MaxCredentialRequestBytes)
+	plaintext, err = jwe.DecryptWith(string(body), jwe.MaxCompactBytes, MaxCredentialRequestBytes, func(m jwe.SealedMessage) ([]byte, error) {
+		return key.open(ctx, m)
+	})
 	if err != nil {
 		return nil, false, newError(ErrorInvalidEncryptionParameters, 400, "decryption failed", err)
 	}
