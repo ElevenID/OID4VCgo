@@ -171,11 +171,17 @@ func TestParseDirectPostJWTResponseMalformed(t *testing.T) {
 		t.Errorf("no decryption key: %v, want a plain error", err)
 	}
 	for name, response := range map[string]string{
-		"not JSON":        encrypt([]byte("not json")),
-		"no vp_token":     encrypt([]byte(`{"state":"s"}`)),
-		"empty vp_token":  encrypt([]byte(`{"vp_token":{}}`)),
-		"not a JWE":       "a.b.c",
-		"wrong recipient": good[:len(good)-4] + "AAAA",
+		"not JSON":                 encrypt([]byte("not json")),
+		"no vp_token":              encrypt([]byte(`{"state":"s"}`)),
+		"empty vp_token":           encrypt([]byte(`{"vp_token":{}}`)),
+		"null error":               encrypt([]byte(`{"error":null}`)),
+		"non-string error":         encrypt([]byte(`{"error":1}`)),
+		"error and vp_token":       encrypt([]byte(`{"error":"access_denied","vp_token":{"q":["x"]}}`)),
+		"error and null vp_token":  encrypt([]byte(`{"error":"access_denied","vp_token":null}`)),
+		"empty error and vp_token": encrypt([]byte(`{"error":"","vp_token":{"q":["x"]}}`)),
+		"null error and vp_token":  encrypt([]byte(`{"error":null,"vp_token":{"q":["x"]}}`)),
+		"not a JWE":                "a.b.c",
+		"wrong recipient":          good[:len(good)-4] + "AAAA",
 	} {
 		_, err := v.ParseDirectPostJWTResponse(response, built.ResponseDecryptionKey)
 		var verr *verifier.Error
