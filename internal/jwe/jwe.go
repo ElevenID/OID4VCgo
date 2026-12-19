@@ -199,6 +199,31 @@ func DecryptMax(priv *ecdsa.PrivateKey, compact string, maxBytes int) ([]byte, e
 // whose plaintext can't legitimately exceed a known size, so a small
 // compressed payload can't make it allocate far more.
 func DecryptLimits(priv *ecdsa.PrivateKey, compact string, maxBytes, maxInflated int) ([]byte, error) {
+	return DecryptWith(compact, maxBytes, maxInflated, func(m SealedMessage) ([]byte, error) {
+		return OpenMessage(priv, m)
+	})
+}
+
+// SealedMessage contains the inputs to ECDH-ES direct key agreement and
+// AES-GCM authentication. Protected is the original base64url segment,
+// used verbatim as ASCII additional authenticated data. All other byte
+// strings, including the optional party information, are already decoded.
+type SealedMessage struct {
+	EphemeralPublicKey     *ecdh.PublicKey
+	Enc                    Enc
+	PartyUInfo, PartyVInfo []byte
+	Protected              string
+	IV, Ciphertext, Tag    []byte
+	compact                string
+}
+
+// Compact returns the original compact JWE for providers that accept
+// the full wire message. It preserves the exact authenticated header.
+func (m SealedMessage) Compact() string { return m.compact }
+
+// DecryptWith checks the compact JWE before calling open, then applies
+// bounded decompression only to authenticated plaintext.
+func DecryptWith(compact string, maxBytes, maxInflated int, open func(SealedMessage) ([]byte, error)) ([]byte, error) {
 	if len(compact) > maxBytes {
 		return nil, fmt.Errorf("jwe: compact JWE is %d bytes, exceeds the %d byte limit", len(compact), maxBytes)
 	}
@@ -211,8 +236,7 @@ func DecryptLimits(priv *ecdsa.PrivateKey, compact string, maxBytes, maxInflated
 		return nil, errors.New("jwe: unsupported alg")
 	}
 	encStr, _ := header["enc"].(string)
-	keyLen, err := encKeyLen(Enc(encStr))
-	if err != nil {
+	if _, err := encKeyLen(Enc(encStr)); err != nil {
 		return nil, err
 	}
 
@@ -228,19 +252,6 @@ func DecryptLimits(priv *ecdsa.PrivateKey, compact string, maxBytes, maxInflated
 	if err != nil {
 		return nil, err
 	}
-	privECDH, err := priv.ECDH()
-	if err != nil {
-		return nil, fmt.Errorf("jwe: recipient private key: %w", err)
-	}
-	z, err := privECDH.ECDH(senderPub)
-	if err != nil {
-		return nil, fmt.Errorf("jwe: ecdh: %w", err)
-	}
-	cek, err := concatKDF(z, encStr, apu, apv, keyLen)
-	if err != nil {
-		return nil, err
-	}
-
 	iv, err := b64.DecodeString(ivB64)
 	if err != nil {
 		return nil, fmt.Errorf("jwe: decode iv: %w", err)
@@ -260,27 +271,59 @@ func DecryptLimits(priv *ecdsa.PrivateKey, compact string, maxBytes, maxInflated
 		return nil, fmt.Errorf("jwe: tag has unexpected length %d, want %d", len(tag), gcmTagSize)
 	}
 
+	zip, present := header["zip"]
+	if present && zip != string(DEF) {
+		return nil, errors.New("jwe: unsupported zip")
+	}
+	plaintext, err := open(SealedMessage{
+		EphemeralPublicKey: senderPub, Enc: Enc(encStr), PartyUInfo: apu, PartyVInfo: apv,
+		Protected: encHeader, IV: iv, Ciphertext: ciphertext, Tag: tag, compact: compact,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(plaintext) != len(ciphertext) {
+		return nil, errors.New("jwe: unexpected GCM plaintext length")
+	}
+	if present {
+		return inflate(plaintext, maxInflated)
+	}
+	return plaintext, nil
+}
+
+// OpenMessage is the local implementation of DecryptWith's authenticated
+// opening operation. The returned bytes may still be compressed.
+func OpenMessage(priv *ecdsa.PrivateKey, m SealedMessage) ([]byte, error) {
+	keyLen, err := encKeyLen(m.Enc)
+	if err != nil {
+		return nil, err
+	}
+	privECDH, err := priv.ECDH()
+	if err != nil {
+		return nil, fmt.Errorf("jwe: recipient private key: %w", err)
+	}
+	z, err := privECDH.ECDH(m.EphemeralPublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("jwe: ecdh: %w", err)
+	}
+	defer clear(z)
+	cek, err := concatKDF(z, string(m.Enc), m.PartyUInfo, m.PartyVInfo, keyLen)
+	if err != nil {
+		return nil, err
+	}
+
+	defer clear(cek)
 	gcm, err := newGCM(cek)
 	if err != nil {
 		return nil, err
 	}
-	sealed := make([]byte, 0, len(iv)+len(ciphertext)+len(tag))
-	sealed = append(sealed, iv...)
-	sealed = append(sealed, ciphertext...)
-	sealed = append(sealed, tag...)
-	plaintext, err := gcm.Open(nil, nil, sealed, []byte(encHeader))
+	sealed := make([]byte, 0, len(m.IV)+len(m.Ciphertext)+len(m.Tag))
+	sealed = append(sealed, m.IV...)
+	sealed = append(sealed, m.Ciphertext...)
+	sealed = append(sealed, m.Tag...)
+	plaintext, err := gcm.Open(nil, nil, sealed, []byte(m.Protected))
 	if err != nil {
 		return nil, fmt.Errorf("jwe: decrypt: %w", err)
-	}
-
-	if zipStr, _ := header["zip"].(string); zipStr != "" {
-		if zipStr != string(DEF) {
-			return nil, errors.New("jwe: unsupported zip")
-		}
-		plaintext, err = inflate(plaintext, maxInflated)
-		if err != nil {
-			return nil, err
-		}
 	}
 	return plaintext, nil
 }

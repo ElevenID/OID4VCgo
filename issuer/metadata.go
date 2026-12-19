@@ -208,7 +208,7 @@ func (iss *Issuer) Metadata() oid4vci.Metadata {
 		for i, k := range rs.Keys {
 			// New already validated every key is P-256, so this can't
 			// fail.
-			wireJWK, _ := jwk.Marshal(&k.PrivateKey.PublicKey)
+			wireJWK, _ := jwk.Marshal(k.publicKey())
 			// "use" is OPTIONAL (§10 lets a Wallet choose a key by it),
 			// but some Wallets refuse a key without it.
 			jwks[i] = oid4vci.JWK{JWK: wireJWK, Kid: k.KeyID, Alg: jwe.ECDHES, Use: "enc"}
