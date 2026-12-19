@@ -123,18 +123,27 @@ func (v *Verifier) parseDirectPostJWTResponse(responseJWE string, decryptionKey 
 	var wire struct {
 		VPToken          json.RawMessage `json:"vp_token"`
 		State            string          `json:"state"`
-		Error            string          `json:"error"`
+		Error            json.RawMessage `json:"error"`
 		ErrorDescription string          `json:"error_description"`
 	}
 	if err := strictjson.Unmarshal(plaintext, &wire); err != nil {
 		return ParsedResponse{}, newError(ReasonMalformed, "parse direct_post.jwt response: unmarshal", err)
 	}
+	// An error replaces the vp_token (§8.1). Check presence before
+	// decoding either value: JSON null still names a response member.
+	if wire.Error != nil {
+		if wire.VPToken != nil {
+			return ParsedResponse{}, newError(ReasonMalformed, "parse direct_post.jwt response: both error and vp_token are present", nil)
+		}
+		var code string
+		if err := strictjson.Unmarshal(wire.Error, &code); err != nil || code == "" {
+			return ParsedResponse{}, newError(ReasonMalformed, "parse direct_post.jwt response: error must be a non-empty string", err)
+		}
+		return ParsedResponse{}, &ResponseError{Code: code, Description: wire.ErrorDescription, State: wire.State}
+	}
 	vpToken, err := decodeVPToken(wire.VPToken, query)
 	if err != nil {
 		return ParsedResponse{}, err
-	}
-	if wire.Error != "" {
-		return ParsedResponse{}, &ResponseError{Code: wire.Error, Description: wire.ErrorDescription, State: wire.State}
 	}
 	if len(vpToken) == 0 {
 		return ParsedResponse{}, newError(ReasonMalformed, "parse direct_post.jwt response: vp_token is missing or empty", nil)
