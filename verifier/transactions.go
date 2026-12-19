@@ -1009,7 +1009,8 @@ func (t *Transactions) signRequestObject(tx Transaction, fetch authorizationRequ
 	if tx.ResponseDecryptionKey == nil {
 		return "", &serverFault{fmt.Errorf("verifier: transactions: request %s has no response decryption key", tx.ID)}
 	}
-	fetch.query, fetch.state, fetch.nonce, fetch.encKey = tx.Query, tx.State, tx.Nonce, tx.ResponseDecryptionKey
+	fetch.query, fetch.state, fetch.nonce = tx.Query, tx.State, tx.Nonce
+	fetch.encKey = responseEncryptionKey{public: &tx.ResponseDecryptionKey.PublicKey}
 	fetch.times = requestObjectTimes{issuedAt: t.now(), expiresAt: tx.ExpiresAt}
 	object, kid, err := t.v.signAuthorizationRequest(fetch)
 	switch {
