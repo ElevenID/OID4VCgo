@@ -259,7 +259,7 @@ func TestBuildAuthorizationRequestFreshPerCall(t *testing.T) {
 // absent entirely. Coverage for the mechanics both flows share
 // (nonce/response-encryption-key freshness, state omission when
 // empty, header shape) lives on TestBuildAuthorizationRequest's own
-// side — signRequestObject/buildResponseEncryptionMetadata/randomToken
+// side — signRequestObject/responseEncryptionMetadata/randomToken
 // are the same code paths regardless of which Build*Request method
 // calls them, so there's nothing flow-specific left to re-prove here.
 func TestBuildDCAPIAuthorizationRequest(t *testing.T) {

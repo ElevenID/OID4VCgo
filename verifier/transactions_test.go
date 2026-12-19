@@ -460,6 +460,7 @@ func TestNewTransactions_Validates(t *testing.T) {
 		"redirect_uri userinfo":     {RequestURIBase: txBase, RedirectURI: "https://user@verifier.example.com/c"},
 		"redirect_uri IDN host":     {RequestURIBase: txBase, RedirectURI: "https://vérifier.example/c"},
 		"negative lifetime":         {RequestURIBase: txBase, Lifetime: -time.Second},
+		"fixed response public key": {RequestURIBase: txBase, Verify: verifier.VerifyResponseRequest{ResponseEncryptionPublicKey: responsePublicKey(t, testP256Key(t))}},
 		"per-request fields set":    {RequestURIBase: txBase, Verify: verifier.VerifyResponseRequest{ExpectedNonce: "n"}},
 	} {
 		if _, err := verifier.NewTransactions(v, store, cfg); err == nil {

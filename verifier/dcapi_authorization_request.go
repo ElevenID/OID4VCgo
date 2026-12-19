@@ -23,6 +23,10 @@ type BuildDCAPIAuthorizationRequestRequest struct {
 	// Credential(s)/claims being requested.
 	Query dcql.Query
 
+	// ResponseRecipient advertises a provider-held key. If nil the
+	// verifier generates a fresh private key as usual.
+	ResponseRecipient *ResponseEncryptionRecipient
+
 	// ExpectedOrigins is REQUIRED (Appendix A.2): a non-empty array of
 	// Origin(s) this Verifier's own request is valid for. "The Wallet
 	// MUST compare values in this parameter to the Origin to detect
@@ -63,7 +67,7 @@ type BuildDCAPIAuthorizationRequestResult struct {
 	// ResponseDecryptionKey is the ephemeral P-256 private key
 	// generated for this one request's own response encryption — the
 	// caller must retain it to decrypt the eventual dc_api.jwt
-	// response.
+	// response. It is nil when the caller supplied a ResponseRecipient.
 	ResponseDecryptionKey *ecdsa.PrivateKey
 
 	// ExpectedOrigins are the request's expected_origins: keep them for
@@ -122,7 +126,11 @@ func (v *Verifier) buildDCAPIAuthorizationRequest(req BuildDCAPIAuthorizationReq
 	if err != nil {
 		return BuildDCAPIAuthorizationRequestResult{}, fmt.Errorf("verifier: build dc api authorization request: generate nonce: %w", err)
 	}
-	clientMetadata, encKey, _, err := v.buildResponseEncryptionMetadata()
+	encKey, private, err := v.responseKey(req.ResponseRecipient)
+	if err != nil {
+		return BuildDCAPIAuthorizationRequestResult{}, fmt.Errorf("verifier: build dc api authorization request: %w", err)
+	}
+	clientMetadata, _, err := v.responseEncryptionMetadata(encKey, nil)
 	if err != nil {
 		return BuildDCAPIAuthorizationRequestResult{}, fmt.Errorf("verifier: build dc api authorization request: %w", err)
 	}
@@ -153,7 +161,7 @@ func (v *Verifier) buildDCAPIAuthorizationRequest(req BuildDCAPIAuthorizationReq
 		return BuildDCAPIAuthorizationRequestResult{}, fmt.Errorf("verifier: build dc api authorization request: %w", err)
 	}
 	return BuildDCAPIAuthorizationRequestResult{
-		RequestObject: requestObject, ClientID: v.clientID, Nonce: nonce, ResponseDecryptionKey: encKey,
+		RequestObject: requestObject, ClientID: v.clientID, Nonce: nonce, ResponseDecryptionKey: private,
 		ExpectedOrigins: slices.Clone(req.ExpectedOrigins),
 	}, nil
 }

@@ -3,6 +3,7 @@ package verifier_test
 import (
 	"context"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -152,6 +153,38 @@ func TestVerifyMdocResponse(t *testing.T) {
 	assertMdocGivenNameAlice(t, result, err)
 }
 
+func responsePublicKey(t *testing.T, key *ecdsa.PrivateKey) *ecdh.PublicKey {
+	t.Helper()
+	pub, err := key.PublicKey.ECDH()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub
+}
+
+func TestVerifyMdocResponsePublicKey(t *testing.T) {
+	for name, mf := range map[string]mdocVerifyFixture{
+		"redirect": newMdocVerifyFixture(t),
+		"dcapi":    newMdocDCAPIVerifyFixture(t),
+	} {
+		t.Run(name, func(t *testing.T) {
+			verify := func(pub *ecdh.PublicKey) (verifier.VerifyResponseResult, error) {
+				return mf.verifyWith(t, mf.nonce, func(req *verifier.VerifyResponseRequest) {
+					req.ResponseEncryptionKey = nil
+					req.ResponseEncryptionPublicKey = pub
+				})
+			}
+			result, err := verify(responsePublicKey(t, mf.responseDecryptionKey))
+			assertMdocGivenNameAlice(t, result, err)
+			_, err = verify(responsePublicKey(t, testP256Key(t)))
+			var failure *verifier.Error
+			if !errors.As(err, &failure) || failure.Reason() != verifier.ReasonHolderBinding {
+				t.Fatalf("different response public key: %v, want holder binding failure", err)
+			}
+		})
+	}
+}
+
 func TestVerifyMdocResponseRejectsWrongNonce(t *testing.T) {
 	mf := newMdocVerifyFixture(t)
 	if _, err := mf.verify(t, "wrong-nonce"); err == nil {
@@ -263,6 +296,13 @@ func TestVerifyMdocResponseRejects(t *testing.T) {
 		},
 		"response encryption key isn't P-256": func(r *verifier.VerifyResponseRequest) {
 			r.ResponseEncryptionKey = p384Key
+		},
+		"both response encryption keys supplied": func(r *verifier.VerifyResponseRequest) {
+			r.ResponseEncryptionPublicKey = responsePublicKey(t, r.ResponseEncryptionKey)
+		},
+		"response encryption public key isn't P-256": func(r *verifier.VerifyResponseRequest) {
+			r.ResponseEncryptionKey = nil
+			r.ResponseEncryptionPublicKey = responsePublicKey(t, p384Key)
 		},
 		"credential doesn't satisfy the query": func(r *verifier.VerifyResponseRequest) {
 			r.Query.Credentials[0].Claims = []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey("org.iso.18013.5.1"), dcql.PathKey("no_such_element")}}}
