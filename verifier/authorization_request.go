@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"time"
+	"unicode/utf8"
 
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 
@@ -51,12 +53,25 @@ const selfIssuedAudience = "https://self-issued.me/v2"
 // response-encryption JWK's own "kid".
 const nonceEntropyBytes = 32
 
+// ResponseEncryptionRecipient identifies a fresh response key held by an
+// external provider. Obtain both values from trusted request state. Use a
+// different P-256 key for each request and retain its binding to the nonce
+// and query until the request expires.
+type ResponseEncryptionRecipient struct {
+	PublicKey *ecdh.PublicKey
+	KeyID     string
+}
+
 // BuildAuthorizationRequestRequest is the input to
 // BuildAuthorizationRequest.
 type BuildAuthorizationRequestRequest struct {
 	// Query is REQUIRED: the DCQL query (§6) describing the
 	// Credential(s)/claims being requested.
 	Query dcql.Query
+
+	// ResponseRecipient advertises a provider-held key. If nil the
+	// verifier generates a fresh private key as usual.
+	ResponseRecipient *ResponseEncryptionRecipient
 
 	// State is round-tripped back by the Wallet's own response. It is
 	// REQUIRED when any of Query's credentials doesn't require
@@ -105,11 +120,12 @@ type BuildAuthorizationRequestResult struct {
 	// ResponseDecryptionKey is the ephemeral P-256 private key
 	// generated for this one request's own response encryption — the
 	// caller must retain it to decrypt the eventual direct_post.jwt
-	// response via ParseDirectPostJWTResponse.
+	// response via ParseDirectPostJWTResponse. It is nil when the
+	// caller supplied a ResponseRecipient.
 	ResponseDecryptionKey *ecdsa.PrivateKey
 
-	// ResponseEncryptionKeyID is the "kid" of ResponseDecryptionKey's
-	// public half in the Request Object's client_metadata.jwks. The
+	// ResponseEncryptionKeyID is the "kid" of the response public
+	// key in the Request Object's client_metadata.jwks. The
 	// Wallet's encrypted response names it in its JWE header, before
 	// anything inside can be read — so a Verifier with several requests
 	// open routes each response to its request (and decryption key) by
@@ -153,7 +169,7 @@ func (v *Verifier) buildAuthorizationRequest(req BuildAuthorizationRequestReques
 	if err != nil {
 		return BuildAuthorizationRequestResult{}, fmt.Errorf("verifier: build authorization request: generate nonce: %w", err)
 	}
-	encKey, err := v.newResponseEncryptionKey()
+	encKey, private, err := v.responseKey(req.ResponseRecipient)
 	if err != nil {
 		return BuildAuthorizationRequestResult{}, fmt.Errorf("verifier: build authorization request: %w", err)
 	}
@@ -165,7 +181,7 @@ func (v *Verifier) buildAuthorizationRequest(req BuildAuthorizationRequestReques
 	}
 	return BuildAuthorizationRequestResult{
 		RequestObject: requestObject, ClientID: v.clientID, Nonce: nonce,
-		ResponseDecryptionKey: encKey, ResponseEncryptionKeyID: kid,
+		ResponseDecryptionKey: private, ResponseEncryptionKeyID: kid,
 	}, nil
 }
 
@@ -179,7 +195,7 @@ type authorizationRequest struct {
 	query       dcql.Query
 	state       string
 	nonce       string
-	encKey      *ecdsa.PrivateKey
+	encKey      responseEncryptionKey
 	walletNonce string
 	fit         *walletFit
 	times       requestObjectTimes
@@ -244,33 +260,28 @@ func (v *Verifier) signAuthorizationRequest(req authorizationRequest) (requestOb
 	return requestObject, kid, nil
 }
 
-// buildResponseEncryptionMetadata generates a fresh ephemeral P-256
-// key for this one request's own response encryption and returns its
-// own "client_metadata" value (§5.1's own jwks/
-// encrypted_response_enc_values_supported shape) alongside the key and
-// its "kid" — what BuildDCAPIAuthorizationRequest needs, as
-// BuildAuthorizationRequest does, since both flows decrypt whichever
-// of direct_post.jwt/dc_api.jwt the Wallet responds with the same way.
-func (v *Verifier) buildResponseEncryptionMetadata() (map[string]any, *ecdsa.PrivateKey, string, error) {
-	encKey, err := v.newResponseEncryptionKey()
-	if err != nil {
-		return nil, nil, "", err
-	}
-	clientMetadata, kid, err := v.responseEncryptionMetadata(encKey, nil)
-	if err != nil {
-		return nil, nil, "", err
-	}
-	return clientMetadata, encKey, kid, nil
+// Only the public part is needed to sign or re-sign a request.
+type responseEncryptionKey struct {
+	public *ecdsa.PublicKey
+	kid    string
 }
 
-// newResponseEncryptionKey generates a request's ephemeral P-256
-// response encryption key (HAIP 1.0 §5).
-func (v *Verifier) newResponseEncryptionKey() (*ecdsa.PrivateKey, error) {
-	encKey, err := ecdsa.GenerateKey(elliptic.P256(), v.deps.Random)
-	if err != nil {
-		return nil, fmt.Errorf("generate response encryption key: %w", err)
+func (v *Verifier) responseKey(recipient *ResponseEncryptionRecipient) (responseEncryptionKey, *ecdsa.PrivateKey, error) {
+	if recipient == nil {
+		private, err := ecdsa.GenerateKey(elliptic.P256(), v.deps.Random)
+		if err != nil {
+			return responseEncryptionKey{}, nil, fmt.Errorf("generate response encryption key: %w", err)
+		}
+		return responseEncryptionKey{public: &private.PublicKey}, private, nil
 	}
-	return encKey, nil
+	if recipient.PublicKey == nil || recipient.PublicKey.Curve() != ecdh.P256() || recipient.KeyID == "" || !utf8.ValidString(recipient.KeyID) {
+		return responseEncryptionKey{}, nil, fmt.Errorf("response recipient requires a P-256 public key and key ID")
+	}
+	public, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), recipient.PublicKey.Bytes())
+	if err != nil {
+		return responseEncryptionKey{}, nil, fmt.Errorf("response recipient: %w", err)
+	}
+	return responseEncryptionKey{public: public, kid: recipient.KeyID}, nil, nil
 }
 
 // responseEncryptionMetadata is the "client_metadata" of a request
@@ -278,14 +289,17 @@ func (v *Verifier) newResponseEncryptionKey() (*ecdsa.PrivateKey, error) {
 // Verifier's own encrypted_response_enc_values_supported and
 // vp_formats_supported, or the values fitWalletMetadata selected for the
 // Wallet's request_uri POST (OpenID4VP 1.0 §5.10).
-func (v *Verifier) responseEncryptionMetadata(encKey *ecdsa.PrivateKey, fit *walletFit) (map[string]any, string, error) {
-	encJWK, err := jwk.Marshal(&encKey.PublicKey)
+func (v *Verifier) responseEncryptionMetadata(encKey responseEncryptionKey, fit *walletFit) (map[string]any, string, error) {
+	encJWK, err := jwk.Marshal(encKey.public)
 	if err != nil {
 		return nil, "", fmt.Errorf("marshal response encryption key: %w", err)
 	}
-	kid, err := encJWK.Thumbprint()
-	if err != nil {
-		return nil, "", fmt.Errorf("thumbprint response encryption key: %w", err)
+	kid := encKey.kid
+	if kid == "" {
+		kid, err = encJWK.Thumbprint()
+		if err != nil {
+			return nil, "", fmt.Errorf("thumbprint response encryption key: %w", err)
+		}
 	}
 	encValues, vpFormats := any(v.cfg.EncValuesSupported), any(v.cfg.VPFormatsSupported)
 	if fit != nil {
