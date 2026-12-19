@@ -20,7 +20,7 @@ import (
 type WriteFunc func(ctx context.Context, path string, data map[string]any) (map[string]any, error)
 
 type sealer struct {
-	write WriteFunc
+	write       WriteFunc
 	encryptPath string
 	decryptPath string
 }
@@ -43,7 +43,7 @@ func NewSealer(write WriteFunc, mount, key string) (sealing.SealerContext, error
 		}
 	}
 	return &sealer{
-		write: write,
+		write:       write,
 		encryptPath: mount + "/encrypt/" + key,
 		decryptPath: mount + "/decrypt/" + key,
 	}, nil
