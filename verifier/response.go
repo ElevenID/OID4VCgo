@@ -2,6 +2,7 @@ package verifier
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
@@ -90,17 +91,59 @@ func (v *Verifier) ParseDirectPostJWTResponse(responseJWE string, decryptionKey 
 	return v.parseDirectPostJWTResponse(responseJWE, decryptionKey, nil)
 }
 
+// EncryptedResponse is a checked ECDH-ES envelope. Compact returns the
+// original protected header and ciphertext without re-encoding either.
+type EncryptedResponse = jwe.SealedMessage
+
+// ParseDirectPostJWTResponseWith opens a direct_post.jwt or dc_api.jwt
+// response using a key held outside the process. Bind keyID, query and
+// open to the original request. Never derive a key location from the
+// incoming header. The provider must honor ctx and authenticate the
+// entire JWE, including its protected header, before returning plaintext.
+// Provider diagnostics are discarded. As with ParseDirectPostJWTResponse,
+// callers still check state and call VerifyResponse before acceptance.
+func (v *Verifier) ParseDirectPostJWTResponseWith(ctx context.Context, responseJWE, keyID string, query dcql.Query, open func(context.Context, EncryptedResponse) ([]byte, error)) (ParsedResponse, error) {
+	if open == nil || keyID == "" {
+		return ParsedResponse{}, errors.New("verifier: response key ID and provider are required")
+	}
+	if err := ctx.Err(); err != nil {
+		return ParsedResponse{}, err
+	}
+	if err := query.Validate(); err != nil {
+		return ParsedResponse{}, fmt.Errorf("verifier: response query: %w", err)
+	}
+	return v.parseEncryptedResponse(responseJWE, keyID, &query, func(m EncryptedResponse) ([]byte, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		plain, err := open(ctx, m)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			return nil, errors.New("response provider failed")
+		}
+		return plain, nil
+	})
+}
+
 // parseDirectPostJWTResponse is ParseDirectPostJWTResponse, refusing,
 // when query isn't nil, a vp_token member whose id isn't one of its
 // Credential Queries'.
 func (v *Verifier) parseDirectPostJWTResponse(responseJWE string, decryptionKey *ecdsa.PrivateKey, query *dcql.Query) (ParsedResponse, error) {
+	if decryptionKey == nil {
+		return ParsedResponse{}, errors.New("verifier: parse direct_post.jwt response: a decryption key is required")
+	}
+	return v.parseEncryptedResponse(responseJWE, "", query, func(m jwe.SealedMessage) ([]byte, error) {
+		return jwe.OpenMessage(decryptionKey, m)
+	})
+}
+
+func (v *Verifier) parseEncryptedResponse(responseJWE, keyID string, query *dcql.Query, open func(jwe.SealedMessage) ([]byte, error)) (ParsedResponse, error) {
 	// A compressed response is refused before decryption: this Verifier
 	// never offers compression, and anyone who sees the Request Object
 	// can encrypt to its response key, so inflating one would let an
 	// unauthenticated sender make it allocate far more than it sent.
-	if decryptionKey == nil {
-		return ParsedResponse{}, errors.New("verifier: parse direct_post.jwt response: a decryption key is required")
-	}
 	// From here on, a failure is the response's: a *Error, ReasonMalformed.
 	header, err := jwe.DecodeHeader(responseJWE)
 	if err != nil {
@@ -115,7 +158,12 @@ func (v *Verifier) parseDirectPostJWTResponse(responseJWE string, decryptionKey 
 	if enc, _ := header["enc"].(string); !slices.Contains(v.cfg.EncValuesSupported, oid4vci.JWEEnc(enc)) {
 		return ParsedResponse{}, newError(ReasonMalformed, "parse direct_post.jwt response: its enc isn't one this Verifier offered", nil)
 	}
-	plaintext, err := jwe.Decrypt(decryptionKey, responseJWE)
+	if kid, _ := header["kid"].(string); keyID != "" && kid != keyID {
+		return ParsedResponse{}, newError(ReasonMalformed, "parse direct_post.jwt response: unexpected key ID", nil)
+	}
+	// Compression is refused above. The provider receives a size-bounded,
+	// structurally checked JWE and cannot return a longer plaintext.
+	plaintext, err := jwe.DecryptWith(responseJWE, jwe.MaxCompactBytes, 0, open)
 	if err != nil {
 		return ParsedResponse{}, newError(ReasonMalformed, "parse direct_post.jwt response: decrypt", err)
 	}
