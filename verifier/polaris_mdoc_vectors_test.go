@@ -283,12 +283,8 @@ func polarisMdocJudge(t *testing.T, name string, v polarisMdocVector, in polaris
 		t.Fatalf("%s: trust_anchors_pem is empty", name)
 	}
 
-	// The vectors give only the public half of the response encryption
-	// key: the responses are given here already decrypted, as
-	// ParsedResponse, and on that path VerifyResponse reads
-	// ResponseEncryptionKey only for its public key's RFC 7638 thumbprint
-	// (verifyMdocPresentation), which the SessionTranscript carries. The
-	// private scalar is left unset.
+	// The vectors contain decrypted responses and only the public
+	// response encryption key used to bind the session transcript.
 	pub, err := jwk.ParsePublicKey(in.EncryptionJWK)
 	if err != nil {
 		t.Fatalf("%s: encryption_jwk: %v", name, err)
@@ -296,6 +292,11 @@ func polarisMdocJudge(t *testing.T, name string, v polarisMdocVector, in polaris
 	encPub, ok := pub.(*ecdsa.PublicKey)
 	if !ok {
 		t.Fatalf("%s: encryption_jwk is a %T, not an EC key", name, pub)
+	}
+
+	responseKey, err := encPub.ECDH()
+	if err != nil {
+		t.Fatalf("%s: encryption_jwk: %v", name, err)
 	}
 
 	// The vectors' Client Identifier is a fixed string, not one derived
@@ -340,10 +341,10 @@ func polarisMdocJudge(t *testing.T, name string, v polarisMdocVector, in polaris
 		MdocIssuerKeys: X5ChainIssuerKeyResolver{Roots: roots, Revocation: certrevocation.NoCheck{}},
 		// The validity window and the certificates are checked at the
 		// vector's instant, with no clock skew.
-		Now:                   func() time.Time { return at },
-		ResponseEncryptionKey: &ecdsa.PrivateKey{PublicKey: *encPub},
-		Origin:                origin,
-		ExpectedOrigins:       expectedOrigins,
+		Now:                         func() time.Time { return at },
+		ResponseEncryptionPublicKey: responseKey,
+		Origin:                      origin,
+		ExpectedOrigins:             expectedOrigins,
 		// The vectors pin no issuer per type, and test no status: the
 		// production decisions are declared, not made.
 		AnyIssuerForAnyType: true,

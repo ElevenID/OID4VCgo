@@ -290,9 +290,9 @@ type TransactionsConfig struct {
 
 	// Verify is the verification every answer gets: its IssuerKeys,
 	// MdocIssuerKeys, TrustedAuthorities, MaxKeyBindingAge and Now.
-	// Query, Response, ExpectedNonce and ResponseEncryptionKey are set
-	// per request, and Origin and ExpectedOrigins per Digital
-	// Credentials API request (BeginDCAPI); leave them zero. An
+	// Leave Query, Response, ExpectedNonce and both response encryption
+	// key fields zero. Transactions supplies the per-request values and,
+	// for BeginDCAPI, Origin and ExpectedOrigins. An
 	// org-iso-mdoc answer (HandleMdocDCAPIResponse) is verified with its
 	// MdocIssuerKeys, Now, MaxClockSkew, IssuerAuthorized and
 	// AnyIssuerForAnyType.
@@ -715,8 +715,9 @@ func (t *Transactions) readable(tx Transaction, id string) error {
 // checkTransactionsVerify refuses, in TransactionsConfig.Verify, the
 // fields Transactions sets per request or takes from its own config.
 func checkTransactionsVerify(verify VerifyResponseRequest) error {
-	if verify.Query.Credentials != nil || verify.ExpectedNonce != "" || verify.ResponseEncryptionKey != nil || verify.Origin != "" || verify.ExpectedOrigins != nil || verify.Response.VPToken != nil {
-		return errors.New("verifier: transactions: verify: query, response, expected_nonce, response_encryption_key, origin and expected_origins are set per request; leave them zero")
+	if verify.Query.Credentials != nil || verify.ExpectedNonce != "" || verify.ResponseEncryptionKey != nil ||
+		verify.ResponseEncryptionPublicKey != nil || verify.Origin != "" || verify.ExpectedOrigins != nil || verify.Response.VPToken != nil {
+		return errors.New("verifier: transactions: verify: query, response, expected_nonce, response_encryption_key, response_encryption_public_key, origin and expected_origins are set per request; leave them zero")
 	}
 	if err := checkTimeBounds(verify); err != nil {
 		return err

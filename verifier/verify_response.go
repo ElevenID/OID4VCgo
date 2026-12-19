@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -240,15 +242,18 @@ type VerifyResponseRequest struct {
 	// Status and Accept once the response is its request's.
 	statusByTransactions bool
 
-	// ResponseEncryptionKey is the same ephemeral private key a prior
-	// BuildAuthorizationRequest/BuildDCAPIAuthorizationRequest call
-	// returned as ResponseDecryptionKey. REQUIRED if Query requests
-	// any "mso_mdoc" Credential: rebuilding SessionTranscriptBytes
-	// needs its own public key's RFC 7638 thumbprint, per Appendix
-	// B.2.6.1/B.2.6.2's own "jwkThumbprint" — the same value this
-	// Verifier already advertised in the Authorization Request's own
-	// client_metadata.jwks.
+	// ResponseEncryptionKey is the ephemeral ResponseDecryptionKey returned
+	// by BuildAuthorizationRequest or BuildDCAPIAuthorizationRequest.
+	// For "mso_mdoc" supply exactly one of this and ResponseEncryptionPublicKey.
 	ResponseEncryptionKey *ecdsa.PrivateKey
+
+	// ResponseEncryptionPublicKey is the P-256 public key advertised in
+	// this request's client_metadata.jwks. Set it when a separate service
+	// decrypts the response and keeps the private key. Take the key from
+	// trusted request state, never from the presented response. Verification
+	// uses its RFC 7638 thumbprint to rebuild the mdoc SessionTranscript
+	// (OpenID4VP Appendix B.2.6.1 and B.2.6.2).
+	ResponseEncryptionPublicKey *ecdh.PublicKey
 
 	// Origin, if set, verifies a DC API response instead of a
 	// redirect-flow one (Appendix A): the expected audience for a
@@ -410,6 +415,14 @@ func (v *Verifier) checkVerifyResponseRequest(req VerifyResponseRequest) error {
 	if err := req.Query.Validate(); err != nil {
 		return fmt.Errorf("verifier: verify response: query: %w", err)
 	}
+	if pub := req.ResponseEncryptionPublicKey; pub != nil {
+		if req.ResponseEncryptionKey != nil {
+			return errors.New("verifier: verify response: supply only one response encryption key")
+		}
+		if pub.Curve() != ecdh.P256() {
+			return errors.New("verifier: verify response: response encryption public key must be P-256")
+		}
+	}
 	if req.ExpectedNonce == "" {
 		return fmt.Errorf("verifier: verify response: expected_nonce is required")
 	}
@@ -482,8 +495,8 @@ func (v *Verifier) checkVerifyResponseRequest(req VerifyResponseRequest) error {
 // (from the credential's own unverified IssuerAuth x5chain),
 // cryptographically verifies IssuerSigned (credential/mdoc.Verify),
 // rebuilds SessionTranscriptBytes exactly as the Wallet did
-// (buildMdocSessionTranscriptBytes, using req.ResponseEncryptionKey's
-// own public key thumbprint per Appendix B.2.6.1/B.2.6.2), verifies
+// (buildMdocSessionTranscriptBytes, using the response encryption
+// public key thumbprint per Appendix B.2.6.1/B.2.6.2), verifies
 // DeviceSigned against the now-trusted DeviceKeyInfo.DeviceKey
 // (credential/mdoc.VerifyDeviceSignature — DeviceAuthMAC isn't
 // supported, see verifyMdocPresentation's own doc comment),
@@ -1102,6 +1115,19 @@ func (v *Verifier) expectedAudience(origin string) string {
 	return v.clientID
 }
 
+// responseKeyThumbprint uses the same JWK encoding for both sources.
+// The caller has checked that exactly one key is present.
+func (req *VerifyResponseRequest) responseKeyThumbprint() ([]byte, error) {
+	if req.ResponseEncryptionKey != nil {
+		return jwk.Thumbprint(&req.ResponseEncryptionKey.PublicKey)
+	}
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), req.ResponseEncryptionPublicKey.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	return jwk.Thumbprint(pub)
+}
+
 // verifyMdocPresentation verifies one "mso_mdoc" Presentation —
 // base64url-decoded into an oid4vpmdoc.Document — and returns its own
 // disclosed IssuerSigned namespaces as
@@ -1121,8 +1147,8 @@ func (v *Verifier) verifyMdocPresentation(ctx context.Context, cq dcql.Credentia
 	if req.MdocIssuerKeys == nil {
 		return nil, nil, nil, fmt.Errorf("dependencies.mdoc_issuer_keys is required for a %q credential query — see X5ChainIssuerKeyResolver for a ready-made implementation backed by a trust anchor pool", mdoc.CredentialFormat)
 	}
-	if req.ResponseEncryptionKey == nil {
-		return nil, nil, nil, fmt.Errorf("response_encryption_key is required for a %q credential query", mdoc.CredentialFormat)
+	if req.ResponseEncryptionKey == nil && req.ResponseEncryptionPublicKey == nil {
+		return nil, nil, nil, fmt.Errorf("response_encryption_key or response_encryption_public_key is required for a %q credential query", mdoc.CredentialFormat)
 	}
 
 	// Strictly: one DeviceResponse has one encoding (b64url).
@@ -1179,7 +1205,7 @@ func (v *Verifier) verifyMdocPresentation(ctx context.Context, cq dcql.Credentia
 		return nil, nil, nil, newError(ReasonUntrustedIssuer, "check document signer", err)
 	}
 
-	thumbprintBytes, err := jwk.Thumbprint(&req.ResponseEncryptionKey.PublicKey)
+	thumbprintBytes, err := req.responseKeyThumbprint()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("response encryption key: %w", err)
 	}
