@@ -153,6 +153,7 @@ func TestRejectNoncanonicalCiphertext(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, altered := range []string{
+		"vault:v1",
 		string(encrypted) + "\n",
 		strings.Replace(string(encrypted), "vault:v1:", "vault:v01:", 1),
 	} {

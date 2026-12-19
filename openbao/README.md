@@ -1,4 +1,6 @@
-# OpenBao Transit record sealing
+# OpenBao Transit adapters
+
+## Record sealing
 
 This optional adapter implements both sealing interfaces using an existing
 authenticated OpenBao client. No additional dependency is added to the
@@ -12,7 +14,7 @@ Key creation, deletion, export, rotation and policy management belong to an
 operator. Do not configure convergent encryption or nonce overrides. Configure
 TLS, credentials, credential renewal and finite request timeouts on the SDK.
 
-For example, with the official OpenBao Go SDK's authenticated client:
+Use the official OpenBao Go SDK with an authenticated client.
 
 ```go
 // bao is a configured *api.Client from github.com/openbao/openbao/api/v2.
@@ -45,12 +47,44 @@ before advancing the minimum decryption version. A migration from a local
 AESGCMSealer requires a deliberate dual-reader rollout and record migration.
 The existing ciphertext formats are not interchangeable.
 
+## Remote ES256 signing
+
+Use a dedicated, non-exportable `ecdsa-p256` signing key. Grant the
+application only `update` on the specific `transit/sign/<name>` path.
+Provide a trusted P-256 certificate and its matching Transit version from
+provisioning. Never select the key, version or certificate from the
+incoming credential request.
+
+```go
+signer, err := openbao.NewES256Signer(write, "transit", "issuer", version, cert.RawSubjectPublicKeyInfo)
+```
+
+Check the error before passing the signer to SD-JWT VC or mdoc issuance,
+a status list, verifier.Dependencies.Signer or FAPIgo's keys.HoldSigner.
+Use the appropriate key and certificate for each role and tenant. Set
+a finite timeout on the SDK client because crypto.Signer.Sign has no
+request context. The adapter accepts a SHA-256 digest with crypto.SHA256,
+requests a prehashed ASN.1 signature, checks its version and verifies it
+against the configured public key. The consuming library handles JOSE and
+COSE serialization.
+
+After rotation, deploy a new signer with the new version and public key.
+Retain previous public keys for verification while their credentials or
+tokens remain valid. Retire old signing access only after every signer
+has switched. The signer never retries with a different version.
+
+## Integration tests
+
 Run `bash openbao/testdata/run.sh` from the repository root with Go and
 `bao` on PATH. The test compiles the official SDK with a temporary module
 file and starts a fresh loopback TLS dev server with a temporary home.
 It runs the shared sealer contract, checks both sides of rotation and
 exercises policy denial, missing authentication and an offline server.
-It ignores operator credentials. Use the unit tests for cancellation
+It also verifies SD-JWT VC, mdoc, a signed status list, a verifier
+request object and a FAPIgo signature. A single test signing key serves
+these roles only for the disposable fixture. These checks cover signing.
+The verifier still generates a local ephemeral response decryption key.
+The test ignores operator credentials. Use the unit tests for cancellation
 and malformed responses. This test does not exercise production HA or
 credential renewal.
 
