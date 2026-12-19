@@ -107,7 +107,7 @@ func TestCanceledContext(t *testing.T) {
 	if _, err := s.SealContext(ctx, []byte("secret"), nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("seal: %v", err)
 	}
-	if _, err := s.OpenContext(ctx, []byte("sealed"), nil); !errors.Is(err, context.Canceled) {
+	if _, err := s.OpenContext(ctx, []byte("vault:v1:AA=="), nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("open: %v", err)
 	}
 	if called {
@@ -133,12 +133,31 @@ func TestMalformedResponseAndRedactedError(t *testing.T) {
 		}
 		for _, op := range []func() ([]byte, error){
 			func() ([]byte, error) { return s.Seal([]byte("private-record"), nil) },
-			func() ([]byte, error) { return s.Open([]byte("sealed"), nil) },
+			func() ([]byte, error) { return s.Open([]byte("vault:v1:AA=="), nil) },
 		} {
 			got, err := op()
 			if err == nil || got != nil || strings.Contains(err.Error(), "private-record") {
 				t.Fatal("operation did not fail closed with redacted error")
 			}
+		}
+	}
+}
+
+func TestRejectNoncanonicalCiphertext(t *testing.T) {
+	s, err := openbao.NewSealer(fakeTransit(t), "secret/transit", "records")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypted, err := s.Seal([]byte("record"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, altered := range []string{
+		string(encrypted) + "\n",
+		strings.Replace(string(encrypted), "vault:v1:", "vault:v01:", 1),
+	} {
+		if _, err := s.Open([]byte(altered), nil); err == nil {
+			t.Error("accepted an alternative ciphertext encoding")
 		}
 	}
 }
