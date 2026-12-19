@@ -69,11 +69,11 @@ func startBao(t *testing.T) (*api.Client, func()) {
 	return nil, nil
 }
 
-func restricted(t *testing.T, admin *api.Client, policy string) *api.Client {
+func restricted(t *testing.T, admin *api.Client, name, policy string) *api.Client {
 	t.Helper()
-	check(t, admin.Sys().PutPolicy("application", policy))
+	check(t, admin.Sys().PutPolicy(name, policy))
 	token, err := admin.Auth().Token().Create(&api.TokenCreateRequest{
-		Policies: []string{"application"}, NoDefaultPolicy: true, TTL: "2m",
+		Policies: []string{name}, NoDefaultPolicy: true, TTL: "2m",
 	})
 	check(t, err)
 	client, err := admin.Clone()
@@ -101,7 +101,7 @@ func TestTransitSealer(t *testing.T) {
 	check(t, err)
 	const policy = `path "transit/encrypt/records" { capabilities = ["update"] }
 path "transit/decrypt/records" { capabilities = ["update"] }`
-	client := restricted(t, admin, policy)
+	client := restricted(t, admin, "application", policy)
 	s, err := openbao.NewSealer(writer(client), "transit", "records")
 	check(t, err)
 	sealingtest.TestSealerContract(t, s)

@@ -81,8 +81,11 @@ file and starts a fresh loopback TLS dev server with a temporary home.
 It runs the shared sealer contract, checks both sides of rotation and
 exercises policy denial, missing authentication and an offline server.
 It also verifies SD-JWT VC, mdoc, a signed status list, a verifier
-request object and a FAPIgo signature. A single test signing key serves
-these roles only for the disposable fixture. These checks cover signing.
+request object and a FAPIgo signature. A separate, non-exportable holder
+key and sign-only client produce a key-bound presentation. The test checks
+the selected disclosures, signed confirmation key, audience, nonce and
+proof age. It reuses the issuer key for the other signing roles only in
+this disposable fixture.
 The verifier still generates a local ephemeral response decryption key.
 The test ignores operator credentials. Use the unit tests for cancellation
 and malformed responses. This test does not exercise production HA or
