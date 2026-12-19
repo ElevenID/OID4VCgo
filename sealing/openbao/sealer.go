@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/idfoundry/oid4vcgo/sealing"
@@ -80,15 +81,15 @@ func (s *sealer) SealContext(ctx context.Context, plaintext, additionalData []by
 	if err != nil {
 		return nil, err
 	}
-	if value == "" {
-		return nil, errors.New("openbao: missing ciphertext")
+	if !validCiphertext(value) {
+		return nil, errors.New("openbao: invalid ciphertext response")
 	}
 	return []byte(value), nil
 }
 
 func (s *sealer) OpenContext(ctx context.Context, sealed, additionalData []byte) ([]byte, error) {
-	if len(sealed) == 0 {
-		return nil, errors.New("openbao: empty ciphertext")
+	if !validCiphertext(string(sealed)) {
+		return nil, errors.New("openbao: invalid ciphertext")
 	}
 	value, err := s.call(ctx, s.decryptPath, "ciphertext", string(sealed), additionalData, "plaintext")
 	if err != nil {
@@ -100,6 +101,25 @@ func (s *sealer) OpenContext(ctx context.Context, sealed, additionalData []byte)
 		return nil, errors.New("openbao: invalid sealed record")
 	}
 	return record[1:], nil
+}
+
+// Transit returns a versioned base64 ciphertext. Reject alternative textual
+// representations before handing them to a potentially permissive decoder.
+func validCiphertext(value string) bool {
+	versioned, ok := strings.CutPrefix(value, "vault:v")
+	if !ok {
+		return false
+	}
+	version, encoded, ok := strings.Cut(versioned, ":")
+	if !ok {
+		return false
+	}
+	n, err := strconv.ParseUint(version, 10, 64)
+	if err != nil || n == 0 || strconv.FormatUint(n, 10) != version {
+		return false
+	}
+	decoded, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	return err == nil && len(decoded) != 0 && base64.StdEncoding.EncodeToString(decoded) == encoded
 }
 
 func (s *sealer) call(ctx context.Context, path, field, value string, additionalData []byte, output string) (string, error) {
