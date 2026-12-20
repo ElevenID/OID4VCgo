@@ -112,7 +112,16 @@ func (v *Verifier) ParseDirectPostJWTResponseWith(ctx context.Context, responseJ
 	if err := query.Validate(); err != nil {
 		return ParsedResponse{}, fmt.Errorf("verifier: response query: %w", err)
 	}
-	return v.parseEncryptedResponse(responseJWE, keyID, &query, func(m EncryptedResponse) ([]byte, error) {
+	limit := v.cfg.MaxRemoteResponseBytes
+	if limit == 0 {
+		limit = jwe.MaxCompactBytes
+	}
+	return v.parseEncryptedResponse(responseJWE, keyID, &query, limit, func(m EncryptedResponse) ([]byte, error) {
+		// This path refuses compression. AES-GCM's ciphertext (excluding
+		// the separate tag) and plaintext are the same size.
+		if len(m.Ciphertext) > 1<<20 {
+			return nil, errors.New("response plaintext exceeds 1 MiB")
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -134,18 +143,18 @@ func (v *Verifier) parseDirectPostJWTResponse(responseJWE string, decryptionKey 
 	if decryptionKey == nil {
 		return ParsedResponse{}, errors.New("verifier: parse direct_post.jwt response: a decryption key is required")
 	}
-	return v.parseEncryptedResponse(responseJWE, "", query, func(m jwe.SealedMessage) ([]byte, error) {
+	return v.parseEncryptedResponse(responseJWE, "", query, jwe.MaxCompactBytes, func(m jwe.SealedMessage) ([]byte, error) {
 		return jwe.OpenMessage(decryptionKey, m)
 	})
 }
 
-func (v *Verifier) parseEncryptedResponse(responseJWE, keyID string, query *dcql.Query, open func(jwe.SealedMessage) ([]byte, error)) (ParsedResponse, error) {
+func (v *Verifier) parseEncryptedResponse(responseJWE, keyID string, query *dcql.Query, limit int, open func(jwe.SealedMessage) ([]byte, error)) (ParsedResponse, error) {
 	// A compressed response is refused before decryption: this Verifier
 	// never offers compression, and anyone who sees the Request Object
 	// can encrypt to its response key, so inflating one would let an
 	// unauthenticated sender make it allocate far more than it sent.
 	// From here on, a failure is the response's: a *Error, ReasonMalformed.
-	header, err := jwe.DecodeHeader(responseJWE)
+	header, err := jwe.DecodeHeaderMax(responseJWE, limit)
 	if err != nil {
 		return ParsedResponse{}, newError(ReasonMalformed, "parse direct_post.jwt response: decode header", err)
 	}
@@ -163,7 +172,7 @@ func (v *Verifier) parseEncryptedResponse(responseJWE, keyID string, query *dcql
 	}
 	// Compression is refused above. The provider receives a size-bounded,
 	// structurally checked JWE and cannot return a longer plaintext.
-	plaintext, err := jwe.DecryptWith(responseJWE, jwe.MaxCompactBytes, 0, open)
+	plaintext, err := jwe.DecryptWith(responseJWE, limit, 0, open)
 	if err != nil {
 		return ParsedResponse{}, newError(ReasonMalformed, "parse direct_post.jwt response: decrypt", err)
 	}

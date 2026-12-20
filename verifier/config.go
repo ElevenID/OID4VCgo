@@ -78,6 +78,13 @@ type Config struct {
 	// jwe.A256GCM be supported by Verifiers. REQUIRED, non-empty.
 	EncValuesSupported []oid4vci.JWEEnc
 
+	// MaxRemoteResponseBytes bounds the compact JWE accepted by
+	// ParseDirectPostJWTResponseWith. Zero keeps the 1 MiB default.
+	// Set up to 2 MiB to allow for serialization overhead when the
+	// provider accepts up to 1 MiB of uncompressed plaintext. It does
+	// not change the local parser, ResponseKeyID or HTTP body limits.
+	MaxRemoteResponseBytes int
+
 	// VPFormatsSupported is this Verifier's own "client_metadata"
 	// "vp_formats_supported" value (§10, §11.1) — a map from Credential
 	// Format Identifier (e.g. "dc+sd-jwt") to that format's own
@@ -195,6 +202,9 @@ func (cfg Config) validate() error {
 	}
 	if !jose.IsSupported(cfg.SigningAlg) {
 		return fmt.Errorf("verifier: config: signing_alg %q is not supported", cfg.SigningAlg)
+	}
+	if cfg.MaxRemoteResponseBytes < 0 || cfg.MaxRemoteResponseBytes > 2<<20 {
+		return fmt.Errorf("verifier: config: max_remote_response_bytes must be between 0 and 2 MiB")
 	}
 	if err := validateEncValues(cfg.EncValuesSupported, cfg.Assurance); err != nil {
 		return err
