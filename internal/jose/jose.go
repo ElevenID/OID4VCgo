@@ -175,8 +175,7 @@ func signBytes(alg Alg, signer crypto.Signer, signingInput []byte) ([]byte, erro
 		if !ok || pub.Curve != elliptic.P256() {
 			return nil, errors.New("jose: ES256 requires a P-256 signer")
 		}
-		digest := sha256.Sum256(signingInput)
-		der, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+		der, err := crypto.SignMessage(signer, rand.Reader, signingInput, crypto.SHA256)
 		if err != nil {
 			return nil, fmt.Errorf("jose: sign: %w", err)
 		}

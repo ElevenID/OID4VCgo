@@ -625,7 +625,7 @@ func signBytes(alg Alg, signer crypto.Signer, toSign []byte) ([]byte, error) {
 		if !ok || pub.Curve != p.curve {
 			return nil, fmt.Errorf("cose: %s requires a %s signer", p.name, p.curve.Params().Name)
 		}
-		der, err := signer.Sign(rand.Reader, p.digest(toSign), p.hash)
+		der, err := crypto.SignMessage(signer, rand.Reader, toSign, p.hash)
 		if err != nil {
 			return nil, fmt.Errorf("cose: sign: %w", err)
 		}
