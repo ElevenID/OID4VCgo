@@ -312,7 +312,7 @@ func Issue(signer crypto.Signer, alg oid4vci.JOSEAlg, claims Claims, opts IssueO
 
 	header := issuerJWTHeader(opts)
 
-	issuerJWT, err := jose.Sign(alg, signer, header, payload)
+	issuerJWT, err := jose.SignSDJWTIssuer(alg, signer, header, payload)
 	if err != nil {
 		return "", nil, fmt.Errorf("sdjwtvc: sign issuer JWT: %w", err)
 	}

@@ -148,6 +148,18 @@ const MaxCompactBytes = 1 << 16 // 64 KiB
 // signer's public key type must match alg: P-256 for ES256, P-384 for ES384,
 // or an ed25519.PublicKey for EdDSA.
 func Sign(alg Alg, signer crypto.Signer, header map[string]any, payload []byte) (string, error) {
+	input, err := signingInput(alg, header, payload)
+	if err != nil {
+		return "", err
+	}
+	sig, err := signBytes(alg, signer, []byte(input))
+	if err != nil {
+		return "", err
+	}
+	return input + "." + b64.EncodeToString(sig), nil
+}
+
+func signingInput(alg Alg, header map[string]any, payload []byte) (string, error) {
 	h := make(map[string]any, len(header)+1)
 	for k, v := range header {
 		h[k] = v
@@ -158,13 +170,7 @@ func Sign(alg Alg, signer crypto.Signer, header map[string]any, payload []byte) 
 	if err != nil {
 		return "", fmt.Errorf("jose: marshal header: %w", err)
 	}
-	signingInput := b64.EncodeToString(headerJSON) + "." + b64.EncodeToString(payload)
-
-	sig, err := signBytes(alg, signer, []byte(signingInput))
-	if err != nil {
-		return "", err
-	}
-	return signingInput + "." + b64.EncodeToString(sig), nil
+	return b64.EncodeToString(headerJSON) + "." + b64.EncodeToString(payload), nil
 }
 
 func signBytes(alg Alg, signer crypto.Signer, signingInput []byte) ([]byte, error) {
