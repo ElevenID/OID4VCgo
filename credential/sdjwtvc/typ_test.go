@@ -42,3 +42,19 @@ func TestVerify_Typ(t *testing.T) {
 		}
 	}
 }
+
+func TestIssue_Typ(t *testing.T) {
+	key := testKey(t)
+	for _, legacy := range []bool{false, true} {
+		credential, _, err := Issue(key, jose.ES256, Claims{VCT: "urn:example:1"}, IssueOptions{EmitLegacyTyp: legacy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Verify(credential, &key.PublicKey, jose.ES256, VerifyOptions{RequireKeyBinding: KeyBindingNotRequired}); (err != nil) != legacy {
+			t.Fatalf("EmitLegacyTyp %v: default verification = %v", legacy, err)
+		}
+		if _, _, err := Verify(credential, &key.PublicKey, jose.ES256, VerifyOptions{RequireKeyBinding: KeyBindingNotRequired, AcceptLegacyTyp: true}); err != nil {
+			t.Fatalf("EmitLegacyTyp %v: compatibility verification = %v", legacy, err)
+		}
+	}
+}
