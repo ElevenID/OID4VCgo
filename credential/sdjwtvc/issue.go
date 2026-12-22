@@ -114,6 +114,11 @@ const MaxDecoys = 1000
 
 // IssueOptions configures Issue.
 type IssueOptions struct {
+	// EmitLegacyTyp opts into the transitional vc+sd-jwt JOSE type for
+	// existing consumers that cannot yet accept dc+sd-jwt. It changes only
+	// the signed header; the default remains the current specification.
+	EmitLegacyTyp bool
+
 	// HashAlg selects the digest algorithm (RFC 9901 §4.1.1). Defaults
 	// to DefaultHashAlg (sha-256) — every implementation MUST support
 	// it, so it is always safe as a default.
@@ -230,6 +235,9 @@ func applyPlaintextClaims(sealed map[string]any, claims Claims) {
 // ceiling.
 func issuerJWTHeader(opts IssueOptions) map[string]any {
 	header := map[string]any{"typ": TypHeader}
+	if opts.EmitLegacyTyp {
+		header["typ"] = LegacyTypHeader
+	}
 	if opts.KeyID != "" {
 		header["kid"] = opts.KeyID
 	}
