@@ -53,30 +53,39 @@ func TestVerifyPublishedSignatures(t *testing.T) {
 	}
 }
 
-func TestSignVerifyES256(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	payload := []byte(`{"hello":"world"}`)
-
-	compact, err := Sign(ES256, key, map[string]any{"typ": "test+jwt"}, payload)
-	if err != nil {
-		t.Fatalf("Sign: %v", err)
-	}
-
-	header, got, err := Verify(ES256, &key.PublicKey, compact)
-	if err != nil {
-		t.Fatalf("Verify: %v", err)
-	}
-	if string(got) != string(payload) {
-		t.Errorf("payload = %s, want %s", got, payload)
-	}
-	if header["typ"] != "test+jwt" {
-		t.Errorf("typ header = %v, want test+jwt", header["typ"])
-	}
-	if header["alg"] != "ES256" {
-		t.Errorf("alg header = %v, want ES256", header["alg"])
+func TestSignVerifyECDSA(t *testing.T) {
+	for _, tc := range []struct {
+		alg   Alg
+		curve elliptic.Curve
+		other Alg
+	}{
+		{ES256, elliptic.P256(), ES384},
+		{ES384, elliptic.P384(), ES256},
+	} {
+		t.Run(string(tc.alg), func(t *testing.T) {
+			key, err := ecdsa.GenerateKey(tc.curve, rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := []byte(`{"hello":"world"}`)
+			if !IsSupported(tc.alg) {
+				t.Fatal("signing algorithm missing from supported set")
+			}
+			if _, err := Sign(tc.other, key, nil, payload); err == nil {
+				t.Fatal("accepted mismatched curve")
+			}
+			compact, err := Sign(tc.alg, key, map[string]any{"typ": "test+jwt"}, payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			header, got, err := Verify(tc.alg, &key.PublicKey, compact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != string(payload) || header["typ"] != "test+jwt" || header["alg"] != string(tc.alg) {
+				t.Fatalf("unexpected header or payload: %v %s", header, got)
+			}
+		})
 	}
 }
 

@@ -30,8 +30,7 @@ const (
 	// ES256 is ECDSA using P-256 and SHA-256 (RFC 7518 §3.4).
 	ES256 Alg = "ES256"
 
-	// ES384 is ECDSA using P-384 and SHA-384 (RFC 7518 §3.4). Verify
-	// only: Sign refuses it.
+	// ES384 is ECDSA using P-384 and SHA-384 (RFC 7518 §3.4).
 	ES384 Alg = "ES384"
 
 	// ES512 is ECDSA using P-521 and SHA-512 (RFC 7518 §3.4). Verify
@@ -59,7 +58,7 @@ const (
 // time Sign/Verify actually runs.
 func IsSupported(alg Alg) bool {
 	switch alg {
-	case ES256, EdDSA:
+	case ES256, ES384, EdDSA:
 		return true
 	default:
 		return false
@@ -67,7 +66,7 @@ func IsSupported(alg Alg) bool {
 }
 
 // IsVerifiable reports whether alg is one Verify implements: those
-// IsSupported reports, plus ES384 and ES512, which this module accepts
+// IsSupported reports, plus ES512, which this module accepts
 // from others (HAIP 1.0 §7 makes ES256 a minimum, not a ceiling) but
 // never signs with. A list of algorithms this module advertises it
 // verifies, such as proof_signing_alg_values_supported, is checked
@@ -146,8 +145,8 @@ const MaxCompactBytes = 1 << 16 // 64 KiB
 // base64url(header).base64url(payload).base64url(signature) — over
 // payload, using signer under alg. header must not set "alg"; Sign
 // always sets it from alg, overwriting anything header supplies.
-// signer's public key type must match alg: a P-256 *ecdsa.PublicKey for
-// ES256, an ed25519.PublicKey for EdDSA.
+// signer's public key type must match alg: P-256 for ES256, P-384 for ES384,
+// or an ed25519.PublicKey for EdDSA.
 func Sign(alg Alg, signer crypto.Signer, header map[string]any, payload []byte) (string, error) {
 	h := make(map[string]any, len(header)+1)
 	for k, v := range header {
@@ -170,16 +169,21 @@ func Sign(alg Alg, signer crypto.Signer, header map[string]any, payload []byte) 
 
 func signBytes(alg Alg, signer crypto.Signer, signingInput []byte) ([]byte, error) {
 	switch alg {
-	case ES256:
+	case ES256, ES384:
+		p := ecdsaAlgs[alg]
 		pub, ok := signer.Public().(*ecdsa.PublicKey)
-		if !ok || pub.Curve != elliptic.P256() {
-			return nil, errors.New("jose: ES256 requires a P-256 signer")
+		if !ok || pub == nil || pub.Curve != p.curve {
+			return nil, fmt.Errorf("jose: %s requires a %s signer", alg, p.curve.Params().Name)
 		}
-		der, err := crypto.SignMessage(signer, rand.Reader, signingInput, crypto.SHA256)
+		hash := crypto.SHA256
+		if alg == ES384 {
+			hash = crypto.SHA384
+		}
+		der, err := crypto.SignMessage(signer, rand.Reader, signingInput, hash)
 		if err != nil {
 			return nil, fmt.Errorf("jose: sign: %w", err)
 		}
-		return ecdsafixed.ToFixed(der, 32)
+		return ecdsafixed.ToFixed(der, p.size)
 	case EdDSA:
 		if _, ok := signer.Public().(ed25519.PublicKey); !ok {
 			return nil, errors.New("jose: EdDSA requires an Ed25519 signer")

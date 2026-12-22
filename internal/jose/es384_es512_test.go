@@ -116,20 +116,17 @@ func TestVerifyRefusesSignatureOfAnotherCurve(t *testing.T) {
 	}
 }
 
-// Sign still produces ES256 and EdDSA only.
-func TestSignRefusesES384ES512(t *testing.T) {
-	for alg, c := range map[jose.Alg]elliptic.Curve{jose.ES384: elliptic.P384(), jose.ES512: elliptic.P521()} {
-		if _, err := jose.Sign(alg, genKey(t, c), nil, []byte(`{}`)); err == nil {
-			t.Errorf("Sign(%s) succeeded", alg)
-		}
-		if jose.IsSupported(alg) {
-			t.Errorf("IsSupported(%s) = true", alg)
-		}
-		if !jose.IsVerifiable(alg) {
-			t.Errorf("IsVerifiable(%s) = false", alg)
-		}
+func TestSigningAndVerificationAlgorithms(t *testing.T) {
+	if _, err := jose.Sign(jose.ES512, genKey(t, elliptic.P521()), nil, []byte(`{}`)); err == nil {
+		t.Error("Sign(ES512) succeeded")
 	}
-	for _, alg := range []jose.Alg{jose.ES256, jose.EdDSA} {
+	if jose.IsSupported(jose.ES512) || !jose.IsVerifiable(jose.ES512) {
+		t.Error("ES512 must remain verification-only")
+	}
+	for _, alg := range []jose.Alg{jose.ES256, jose.ES384, jose.EdDSA} {
+		if !jose.IsSupported(alg) {
+			t.Errorf("IsSupported(%s) = false", alg)
+		}
 		if !jose.IsVerifiable(alg) {
 			t.Errorf("IsVerifiable(%s) = false", alg)
 		}
