@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"testing"
+	"time"
 
 	oid4vci "github.com/idfoundry/oid4vcgo"
 )
@@ -52,6 +53,7 @@ func TestRSAIssuerWithECDSAHolder(t *testing.T) {
 				KeyBindingAlg:     oid4vci.ES256,
 				ExpectedAudience:  "verifier",
 				ExpectedNonce:     "nonce",
+				MaxKeyBindingAge:  5 * time.Minute,
 			}
 			verified, err := VerifyPresentation(bare+kb, &issuer.PublicKey, algorithm, opts)
 			if err != nil || verified.Payload["name"] != "Synthetic" {
