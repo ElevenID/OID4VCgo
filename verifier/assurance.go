@@ -55,7 +55,9 @@ const (
 	//     its issuers are trusted without certificates: without a
 	//     verified chain, IssuerAnchor is nil, and nothing tells which
 	//     trusted CA vouched for an issuer. NewTransactions applies these
-	//     resolver checks to TransactionsConfig.Verify too.
+	//     resolver checks to TransactionsConfig.Verify too. Only the frozen
+	//     proof facade can opt into an exact mdoc leaf pin, without an IACA
+	//     path and with external status and explicit issuer authorization.
 	//
 	// Declaring capabilities is not optional under this level: a
 	// resolver that doesn't implement KeySourceAssurance at all is
@@ -124,6 +126,15 @@ func checkKeySourceAssurance(name string, source any) error {
 func checkProductionKeySources(req VerifyResponseRequest) error {
 	if err := checkProductionSDJWTVCIssuerKeys(req); err != nil {
 		return err
+	}
+	if req.frozenMdocPin != nil {
+		// Only the frozen request facade may install this exact resolver;
+		// a generic non-chain resolver remains invalid in production.
+		pin, ok := req.MdocIssuerKeys.(frozenMdocPinResolver)
+		if !ok || pin.cert != req.frozenMdocPin {
+			return errors.New("mdoc_issuer_keys: invalid frozen pin resolver")
+		}
+		return checkKeySourceAssurance("mdoc_issuer_keys", pin)
 	}
 	return checkProductionMdocIssuerKeys(req.MdocIssuerKeys)
 }
