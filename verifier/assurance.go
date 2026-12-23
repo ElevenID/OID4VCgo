@@ -127,15 +127,6 @@ func checkProductionKeySources(req VerifyResponseRequest) error {
 	if err := checkProductionSDJWTVCIssuerKeys(req); err != nil {
 		return err
 	}
-	if req.frozenMdocPin != nil {
-		// Only the frozen request facade may install this exact resolver;
-		// a generic non-chain resolver remains invalid in production.
-		pin, ok := req.MdocIssuerKeys.(frozenMdocPinResolver)
-		if !ok || pin.cert != req.frozenMdocPin {
-			return errors.New("mdoc_issuer_keys: invalid frozen pin resolver")
-		}
-		return checkKeySourceAssurance("mdoc_issuer_keys", pin)
-	}
 	return checkProductionMdocIssuerKeys(req.MdocIssuerKeys)
 }
 

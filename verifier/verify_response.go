@@ -288,7 +288,7 @@ type VerifyResponseRequest struct {
 	// Set only by VerifyFrozenHAIPResponse after validating an explicitly
 	// configured direct document signer pin. Ordinary production verifiers
 	// continue to require verified IACA chains.
-	frozenMdocPin *x509.Certificate
+	frozenMdocPins map[string]map[string]*x509.Certificate
 
 	// chains and answer are VerifyResponse's own: see chainMemo and
 	// answerLog.
@@ -816,9 +816,7 @@ func (v *Verifier) verifyPresented(ctx context.Context, cq dcql.CredentialQuery,
 		return VerifiedCredential{}, err
 	}
 	result := VerifiedCredential{CredentialQueryID: cq.ID, Format: cq.Format, Claims: claims, MdocStatus: status, IssuerChain: chain.chain, IssuerAnchor: chain.anchor}
-	if cq.Format == mdoc.CredentialFormat && req.frozenMdocPin != nil {
-		result.IssuerPin = bytes.Clone(req.frozenMdocPin.Raw)
-	}
+	result.IssuerPin = bytes.Clone(chain.pin)
 	return result, nil
 }
 
@@ -1020,7 +1018,7 @@ func (v *Verifier) verifySDJWTVCPresentation(ctx context.Context, cq dcql.Creden
 			return nil, nil, newError(ReasonUntrustedIssuer, errCategoryTrustedAuthorities, err)
 		}
 	}
-	return claims, &anchoredChain{chain, anchor}, nil
+	return claims, &anchoredChain{chain: chain, anchor: anchor}, nil
 }
 
 // resolveWrappedIssuerChains is the issuer chains of chainResolver, the
@@ -1160,7 +1158,7 @@ func (req *VerifyResponseRequest) responseKeyThumbprint() ([]byte, error) {
 // change it, unlike IssuerAuth's unprotected header, or its signature's
 // encoding.
 func (v *Verifier) verifyMdocPresentation(ctx context.Context, cq dcql.CredentialQuery, presented string, req VerifyResponseRequest) (claims map[string]any, status *mdoc.Status, path *anchoredChain, err error) {
-	if req.MdocIssuerKeys == nil {
+	if req.MdocIssuerKeys == nil && len(req.frozenMdocPins[cq.ID]) == 0 {
 		return nil, nil, nil, fmt.Errorf("dependencies.mdoc_issuer_keys is required for a %q credential query — see X5ChainIssuerKeyResolver for a ready-made implementation backed by a trust anchor pool", mdoc.CredentialFormat)
 	}
 	if req.ResponseEncryptionKey == nil && req.ResponseEncryptionPublicKey == nil {
@@ -1203,8 +1201,22 @@ func (v *Verifier) verifyMdocPresentation(ctx context.Context, cq dcql.Credentia
 	// chain replayed under another signature costs no chain check. That
 	// check, kept in proof, is the one mdoc.Verify would make again once
 	// the leaf's key is trusted: proof.For hands it over instead.
+	x5chain := cose.X5ChainOf(protected, unprotected)
+	resolver := req.MdocIssuerKeys
+	var pin *x509.Certificate
+	if len(x5chain) != 0 {
+		pin = req.frozenMdocPins[cq.ID][string(x5chain[0])]
+	}
+	if pin != nil {
+		// The holder's unprotected header only selects an exact pin
+		// previously authorized for this query. It cannot add a pin.
+		resolver = frozenMdocPinResolver{cert: pin}
+	}
+	if resolver == nil {
+		return nil, nil, nil, newError(ReasonUntrustedIssuer, "no governed issuer source for mdoc document", nil)
+	}
 	var proof *cose.Proof
-	issuer, err := resolveMdocIssuer(ctx, req.chains, req.MdocIssuerKeys, cose.X5ChainOf(protected, unprotected), doc.DocType, issuerAuthSigned(doc.IssuerSigned.IssuerAuth, &proof))
+	issuer, err := resolveMdocIssuer(ctx, req.chains, resolver, x5chain, doc.DocType, issuerAuthSigned(doc.IssuerSigned.IssuerAuth, &proof))
 	if errors.As(err, new(*issuerSignatureError)) {
 		return nil, nil, nil, newError(ReasonInvalidCredential, "verify issuer signed", err)
 	}
@@ -1217,8 +1229,8 @@ func (v *Verifier) verifyMdocPresentation(ctx context.Context, cq dcql.Credentia
 		return nil, nil, nil, newError(ReasonInvalidCredential, "verify issuer signed", err)
 	}
 	chain, anchor, err := issuer.CheckAnchored(ctx, verified)
-	if err == nil && req.frozenMdocPin != nil {
-		err = mdoc.CheckPinnedDocumentSigner(verified, req.frozenMdocPin)
+	if err == nil && pin != nil {
+		err = mdoc.CheckPinnedDocumentSigner(verified, pin)
 	}
 	if err != nil {
 		return nil, nil, nil, newError(ReasonUntrustedIssuer, "check document signer", err)
@@ -1271,7 +1283,11 @@ func (v *Verifier) verifyMdocPresentation(ctx context.Context, cq dcql.Credentia
 	for namespace, elements := range verified.NameSpaces {
 		claims[namespace] = elements
 	}
-	return claims, verified.Status, &anchoredChain{chain, anchor}, nil
+	path = &anchoredChain{chain: chain, anchor: anchor}
+	if pin != nil {
+		path.pin = bytes.Clone(pin.Raw)
+	}
+	return claims, verified.Status, path, nil
 }
 
 // buildMdocSessionTranscriptBytes rebuilds SessionTranscriptBytes

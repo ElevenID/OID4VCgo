@@ -19,6 +19,7 @@ import (
 
 	fapi "github.com/idfoundry/fapigo"
 	oid4vci "github.com/idfoundry/oid4vcgo"
+	"github.com/idfoundry/oid4vcgo/certrevocation"
 	"github.com/idfoundry/oid4vcgo/credential/mdoc"
 	"github.com/idfoundry/oid4vcgo/dcql"
 	"github.com/idfoundry/oid4vcgo/oid4vpmdoc"
@@ -71,6 +72,14 @@ func TestFrozenHAIPMdocIssuerPin(t *testing.T) {
 		NameSpaces: map[string]map[string]any{namespace: {"family_name": "Synthetic"}},
 		DeviceKey: &holder.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(10 * time.Minute),
 	}, mdoc.IssueOptions{X5Chain: [][]byte{leaf.Raw}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondSigned, err := mdoc.Issue(issuer, oid4vci.COSEES256, mdoc.Claims{
+		DocType: docType,
+		NameSpaces: map[string]map[string]any{namespace: {"given_name": "Second"}},
+		DeviceKey: &holder.PublicKey, Signed: now, ValidFrom: now, ValidUntil: now.Add(10 * time.Minute),
+	}, mdoc.IssueOptions{X5Chain: [][]byte{otherLeafWithSameKey.Raw}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +154,83 @@ func TestFrozenHAIPMdocIssuerPin(t *testing.T) {
 			c := result.Credentials[0]
 			if !bytes.Equal(c.IssuerPin, leaf.Raw) || len(c.IssuerChain) != 0 || len(c.IssuerAnchor) != 0 {
 				t.Fatal("direct pin was not separately authenticated")
+			}
+			const secondID = "mdl_second"
+			secondRaw, err := oid4vpmdoc.MarshalDeviceResponse(oid4vpmdoc.Document{
+				DocType: docType, IssuerSigned: secondSigned, DeviceSigned: device,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			setQuery := dcql.Query{Credentials: append([]dcql.CredentialQuery{}, query.Credentials...)}
+			setQuery.Credentials = append(setQuery.Credentials, dcql.CredentialQuery{
+				ID: secondID, Format: "mso_mdoc", Meta: meta,
+				Claims: []dcql.ClaimsQuery{{Path: dcql.Path{dcql.PathKey(namespace), dcql.PathKey("given_name")}}},
+			})
+			for _, mixedCA := range []bool{false, true} {
+				name := "two pins"
+				if mixedCA {
+					name = "pin and CA"
+				}
+				t.Run(name, func(t *testing.T) {
+					b, r := binding, req
+					b.MdocIssuerPinDER = nil
+					b.MdocIssuerPinsByQuery = map[string][][]byte{queryID: {leaf.Raw}}
+					r.Query = setQuery
+					r.Response = verifier.ParsedResponse{State: b.State, VPToken: map[string][]string{
+						queryID: {base64.RawURLEncoding.EncodeToString(raw)},
+						secondID: {base64.RawURLEncoding.EncodeToString(secondRaw)},
+					}}
+					if mixedCA {
+						roots := x509.NewCertPool()
+						roots.AddCert(root)
+						r.MdocIssuerKeys = verifier.X5ChainIssuerKeyResolver{Roots: roots, Revocation: certrevocation.NoCheck{}}
+					} else {
+						b.MdocIssuerPinsByQuery[secondID] = [][]byte{otherLeafWithSameKey.Raw}
+					}
+					r.IssuerAuthorized = func(_ context.Context, a verifier.IssuerAuthorization) error {
+						if a.Type != docType {
+							return errors.New("wrong type")
+						}
+						switch a.CredentialQueryID {
+						case queryID:
+							if bytes.Equal(a.IssuerPin, leaf.Raw) && len(a.IssuerChain) == 0 && len(a.IssuerAnchor) == 0 {
+								return nil
+							}
+						case secondID:
+							if mixedCA && len(a.IssuerPin) == 0 && len(a.IssuerChain) > 0 &&
+								bytes.Equal(a.IssuerChain[0], otherLeafWithSameKey.Raw) && bytes.Equal(a.IssuerAnchor, root.Raw) {
+								return nil
+							}
+							if !mixedCA && bytes.Equal(a.IssuerPin, otherLeafWithSameKey.Raw) && len(a.IssuerChain) == 0 && len(a.IssuerAnchor) == 0 {
+								return nil
+							}
+						}
+						return errors.New("wrong query-specific issuer evidence")
+					}
+					got, err := verifier.VerifyFrozenHAIPResponse(context.Background(), b, r)
+					if err != nil || len(got.Credentials) != 2 || len(got.Discarded) != 0 {
+						t.Fatalf("aggregate issuer proof rejected: %v", err)
+					}
+					if !bytes.Equal(got.Credentials[0].IssuerPin, leaf.Raw) ||
+						(mixedCA && !bytes.Equal(got.Credentials[1].IssuerAnchor, root.Raw)) ||
+						(!mixedCA && !bytes.Equal(got.Credentials[1].IssuerPin, otherLeafWithSameKey.Raw)) {
+						t.Fatal("aggregate did not authenticate per-credential issuer roles")
+					}
+					// The second certificate has the same public key as the
+					// first. A pin must still match the query and exact DER.
+					b.MdocIssuerPinsByQuery = map[string][][]byte{
+						queryID: {otherLeafWithSameKey.Raw},
+						secondID: {leaf.Raw},
+					}
+					if _, err := verifier.VerifyFrozenHAIPResponse(context.Background(), b, r); err == nil {
+						t.Fatal("accepted pins swapped between queries")
+					}
+					b.MdocIssuerPinsByQuery = map[string][][]byte{"unrequested": {leaf.Raw}}
+					if _, err := verifier.VerifyFrozenHAIPResponse(context.Background(), b, r); err == nil {
+						t.Fatal("accepted pin for unknown query")
+					}
+				})
 			}
 			for name, mutate := range map[string]func(*verifier.FrozenHAIPRequest, *verifier.VerifyResponseRequest){
 				"different DER same key": func(b *verifier.FrozenHAIPRequest, _ *verifier.VerifyResponseRequest) { b.MdocIssuerPinDER = otherLeafWithSameKey.Raw },
