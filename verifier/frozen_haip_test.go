@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	fapi "github.com/idfoundry/fapigo"
+
 	"github.com/idfoundry/oid4vcgo/internal/jose"
 	"github.com/idfoundry/oid4vcgo/verifier"
 )
@@ -29,6 +31,9 @@ func TestVerifyFrozenHAIPResponse(t *testing.T) {
 				ClientCertificate: cfg.ClientCertificate,
 				ClientID: v.ClientID(), ResponseURI: cfg.ResponseURI, State: state,
 			}
+			if origin != "" {
+				binding.ResponseURI = fapi.URL{}
+			}
 			req := verifier.VerifyResponseRequest{
 				Query: testIdentityQuery(t),
 				Response: verifier.ParsedResponse{State: state, VPToken: map[string][]string{"identity_credential": {fixture.compact}}},
@@ -47,6 +52,13 @@ func TestVerifyFrozenHAIPResponse(t *testing.T) {
 				t.Fatalf("verify frozen request: %v", err)
 			}
 			for name, mutate := range map[string]func(*verifier.FrozenHAIPRequest, *verifier.VerifyResponseRequest){
+				"response URI": func(b *verifier.FrozenHAIPRequest, _ *verifier.VerifyResponseRequest) {
+					if origin == "" {
+						b.ResponseURI = fapi.URL{}
+					} else {
+						b.ResponseURI = cfg.ResponseURI
+					}
+				},
 				"client id": func(b *verifier.FrozenHAIPRequest, _ *verifier.VerifyResponseRequest) { b.ClientID = "x509_hash:wrong" },
 				"state": func(_ *verifier.FrozenHAIPRequest, r *verifier.VerifyResponseRequest) { r.Response.State = "wrong" },
 				"nonce": func(_ *verifier.FrozenHAIPRequest, r *verifier.VerifyResponseRequest) { r.ExpectedNonce = "wrong" },

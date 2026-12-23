@@ -20,6 +20,8 @@ import (
 type FrozenHAIPRequest struct {
 	ClientCertificate *x509.Certificate
 	ClientID          string
+	// ResponseURI is the emitted HTTPS redirect response URI. DC API
+	// requests omit it entirely.
 	ResponseURI       fapi.URL
 	State             string
 }
@@ -44,15 +46,15 @@ func VerifyFrozenHAIPResponse(ctx context.Context, binding FrozenHAIPRequest, re
 		binding.ClientID == "" || binding.ClientID != ClientIDForCertificate(binding.ClientCertificate) {
 		return VerifyResponseResult{}, errors.New("verifier: invalid frozen HAIP client certificate binding")
 	}
-	if binding.ResponseURI.IsZero() || binding.ResponseURI.URL().Scheme != "https" {
-		return VerifyResponseResult{}, errors.New("verifier: frozen HAIP response URI must be HTTPS")
-	}
 	if req.Origin == "" {
+		if binding.ResponseURI.IsZero() || binding.ResponseURI.URL().Scheme != "https" {
+			return VerifyResponseResult{}, errors.New("verifier: frozen HAIP redirect response URI must be HTTPS")
+		}
 		if binding.State == "" || req.Response.State != binding.State || len(req.ExpectedOrigins) != 0 {
 			return VerifyResponseResult{}, errors.New("verifier: frozen HAIP redirect state does not match")
 		}
-	} else if binding.State != "" || req.Response.State != "" {
-		return VerifyResponseResult{}, errors.New("verifier: frozen HAIP DC API response must not contain redirect state")
+	} else if !binding.ResponseURI.IsZero() || binding.State != "" || req.Response.State != "" {
+		return VerifyResponseResult{}, errors.New("verifier: frozen HAIP DC API response must not contain redirect URI or state")
 	}
 	if req.ResponseEncryptionKey != nil {
 		return VerifyResponseResult{}, errors.New("verifier: frozen HAIP verification accepts only the public response encryption key")
