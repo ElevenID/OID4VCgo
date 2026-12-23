@@ -235,6 +235,12 @@ func VerifyMax(alg Alg, pub crypto.PublicKey, compact string, maxBytes int) (hea
 // verifyMax is VerifyMax, also returning the signature it checked as a
 // Proof.
 func verifyMax(alg Alg, pub crypto.PublicKey, compact string, maxBytes int) (header map[string]any, payload []byte, proof *Proof, err error) {
+	return verifyMaxWith(alg, pub, compact, maxBytes, verifyBytes)
+}
+
+// Keep compact parsing, protected alg validation and size limits identical
+// for the narrowly scoped SD-JWT issuer operation.
+func verifyMaxWith(alg Alg, pub crypto.PublicKey, compact string, maxBytes int, check func(Alg, crypto.PublicKey, []byte, []byte) error) (header map[string]any, payload []byte, proof *Proof, err error) {
 	if len(compact) > maxBytes {
 		return nil, nil, nil, fmt.Errorf("jose: compact JWS is %d bytes, exceeds the %d byte limit", len(compact), maxBytes)
 	}
@@ -258,7 +264,7 @@ func verifyMax(alg Alg, pub crypto.PublicKey, compact string, maxBytes int) (hea
 		return nil, nil, nil, fmt.Errorf("jose: decode signature: %w", err)
 	}
 	signingInput := h + "." + encPayload
-	if err := verifyBytes(alg, pub, []byte(signingInput), sig); err != nil {
+	if err := check(alg, pub, []byte(signingInput), sig); err != nil {
 		return nil, nil, nil, err
 	}
 	if p, ok := pub.(*Proof); ok {

@@ -187,7 +187,7 @@ func split(s string) (issuerJWT, disclosures string, hasDisclosures bool, kbJWT 
 // vct, validity window and aka_vcts, returning its header, payload and
 // the payload's digest algorithm.
 func verifyIssuerJWT(issuerJWT string, issuerPub crypto.PublicKey, issuerAlg oid4vci.JOSEAlg, opts VerifyOptions) (map[string]any, map[string]any, HashAlg, error) {
-	header, rawPayload, err := jose.Verify(issuerAlg, issuerPub, issuerJWT)
+	header, rawPayload, err := jose.VerifySDJWTIssuer(issuerAlg, issuerPub, issuerJWT)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("sdjwtvc: verify issuer JWT: %w", err)
 	}
