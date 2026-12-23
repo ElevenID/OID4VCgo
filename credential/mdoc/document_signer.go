@@ -1,6 +1,7 @@
 package mdoc
 
 import (
+	"bytes"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -118,13 +119,8 @@ func CheckDocumentSigner(verified VerifiedMSO, chains [][]*x509.Certificate) ([]
 	if ds == nil {
 		return nil, errors.New("mdoc: no verified document signer certificate path")
 	}
-	if signed := verified.ValidityInfo.Signed; signed.Before(ds.NotBefore) || signed.After(ds.NotAfter) {
-		return nil, fmt.Errorf("mdoc: MSO signed %s, outside the document signer certificate's validity", signed.Format(time.RFC3339))
-	}
-	for _, ns := range issuingAuthorityNameSpaces {
-		if err := checkIssuingAuthority(ns, verified.NameSpaces[ns], ds); err != nil {
-			return nil, err
-		}
+	if err := checkDocumentSignerClaims(verified, ds); err != nil {
+		return nil, err
 	}
 	var lastErr error
 	for _, chain := range chains {
@@ -133,6 +129,40 @@ func CheckDocumentSigner(verified VerifiedMSO, chains [][]*x509.Certificate) ([]
 		}
 	}
 	return nil, lastErr
+}
+
+// CheckPinnedDocumentSigner checks the signed MSO against an explicitly
+// configured document signer certificate. Unlike CheckDocumentSigner it
+// establishes no IACA relationship. The caller must authenticate the pin,
+// verify IssuerAuth using that key and perform its own revocation/status
+// decision. Never call this on a wallet-selected certificate.
+func CheckPinnedDocumentSigner(verified VerifiedMSO, leaf *x509.Certificate) error {
+	if leaf == nil || leaf.IsCA || len(verified.X5Chain) == 0 ||
+		!bytes.Equal(verified.X5Chain[0], leaf.Raw) {
+		return errors.New("mdoc: document signer does not match the configured pin")
+	}
+	if err := certchain.CheckSigningLeaf(documentSignerName, leaf); err != nil {
+		return fmt.Errorf("mdoc: %w", err)
+	}
+	// Exact pins explicitly authorize the signing role, including legacy
+	// certificates with no EKU. An incompatible EKU is still refused.
+	if (len(leaf.ExtKeyUsage) != 0 || len(leaf.UnknownExtKeyUsage) != 0) &&
+		!slices.ContainsFunc(leaf.UnknownExtKeyUsage, MDLDocumentSignerEKU.Equal) {
+		return errors.New("mdoc: pinned certificate has an incompatible extended key usage")
+	}
+	return checkDocumentSignerClaims(verified, leaf)
+}
+
+func checkDocumentSignerClaims(verified VerifiedMSO, ds *x509.Certificate) error {
+	if signed := verified.ValidityInfo.Signed; signed.Before(ds.NotBefore) || signed.After(ds.NotAfter) {
+		return fmt.Errorf("mdoc: MSO signed %s, outside the document signer certificate's validity", signed.Format(time.RFC3339))
+	}
+	for _, ns := range issuingAuthorityNameSpaces {
+		if err := checkIssuingAuthority(ns, verified.NameSpaces[ns], ds); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkSignerNamesItsIACA checks a verified path's document signer

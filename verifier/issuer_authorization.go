@@ -1,6 +1,7 @@
 package verifier
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -110,9 +111,15 @@ type IssuerAuthorization struct {
 	// nil means no chain was verified against configured roots (the
 	// issuer key resolver verifies none): refuse it, unless your SD-JWT
 	// VC issuers are trusted without certificates
-	// (VerifyResponseRequest.AllowUnanchoredSDJWTVCIssuers), and then
-	// identify them by what the resolver checked instead.
+	// (VerifyResponseRequest.AllowUnanchoredSDJWTVCIssuers) or the frozen
+	// mdoc request uses IssuerPin, and then identify them by that separate
+	// authenticated identity instead.
 	IssuerAnchor []byte
+
+	// IssuerPin is the exact authenticated document signer certificate
+	// (DER) when the frozen request explicitly uses direct issuer pinning.
+	// It is not an IssuerAnchor and authorizes no CA or status signer.
+	IssuerPin []byte
 
 	// Claims are the presentation's disclosed claims, as
 	// VerifiedCredential.Claims.
@@ -132,6 +139,9 @@ func authorizeIssuer(ctx context.Context, req VerifyResponseRequest, cq dcql.Cre
 		return nil
 	}
 	a := IssuerAuthorization{CredentialQueryID: cq.ID, Format: cq.Format, IssuerChain: chain.chain, IssuerAnchor: chain.anchor, Claims: claims}
+	if cq.Format == mdoc.CredentialFormat && req.frozenMdocPin != nil {
+		a.IssuerPin = bytes.Clone(req.frozenMdocPin.Raw)
+	}
 	switch cq.Format {
 	case sdjwtvc.CredentialFormat:
 		setSDJWTVCTypes(&a, req, cq, claims)

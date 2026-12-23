@@ -1,6 +1,7 @@
 package verifier
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto"
@@ -181,7 +182,8 @@ type VerifyResponseRequest struct {
 	// issuer's metadata, or its DID) and so declares (IssuerNameBinding)
 	// — never by IssuerChain or ClaimedIssuer. It changes nothing for a
 	// resolver that verifies chains, nor for mdocs, whose
-	// MdocIssuerKeys must verify chains under AssuranceProduction.
+	// MdocIssuerKeys must verify chains under AssuranceProduction; the
+	// separate explicit pin option is available only on FrozenHAIPRequest.
 	AllowUnanchoredSDJWTVCIssuers bool
 
 	// DistinctCredentials refuses a response that presents one
@@ -283,6 +285,11 @@ type VerifyResponseRequest struct {
 	// VerifyResponse refuses an Origin that isn't one of them.
 	ExpectedOrigins []string
 
+	// Set only by VerifyFrozenHAIPResponse after validating an explicitly
+	// configured direct document signer pin. Ordinary production verifiers
+	// continue to require verified IACA chains.
+	frozenMdocPin *x509.Certificate
+
 	// chains and answer are VerifyResponse's own: see chainMemo and
 	// answerLog.
 	chains *chainMemo
@@ -355,9 +362,14 @@ type VerifiedCredential struct {
 	// against configured roots (a resolver that verifies no chain, whose
 	// IssuerChain is the unverified header's or nil; AssuranceProduction
 	// allows one for SD-JWT VCs only with AllowUnanchoredSDJWTVCIssuers,
-	// and never for mdocs): decide nothing on an issuer by it then, and
-	// refuse where you authorize by anchor.
+	// or the explicit frozen mdoc IssuerPin): decide nothing on an issuer
+	// by it then, and refuse where you authorize by anchor.
 	IssuerAnchor []byte
+
+	// IssuerPin is the exact authenticated document signer certificate
+	// (DER) in the explicit frozen mdoc pin mode. IssuerChain and
+	// IssuerAnchor are nil in this mode; no IACA path was established.
+	IssuerPin []byte
 
 	// Withheld are the data elements an org-iso-mdoc request asked for
 	// that the document didn't disclose, by namespace, each sorted
@@ -803,7 +815,11 @@ func (v *Verifier) verifyPresented(ctx context.Context, cq dcql.CredentialQuery,
 	if err != nil {
 		return VerifiedCredential{}, err
 	}
-	return VerifiedCredential{CredentialQueryID: cq.ID, Format: cq.Format, Claims: claims, MdocStatus: status, IssuerChain: chain.chain, IssuerAnchor: chain.anchor}, nil
+	result := VerifiedCredential{CredentialQueryID: cq.ID, Format: cq.Format, Claims: claims, MdocStatus: status, IssuerChain: chain.chain, IssuerAnchor: chain.anchor}
+	if cq.Format == mdoc.CredentialFormat && req.frozenMdocPin != nil {
+		result.IssuerPin = bytes.Clone(req.frozenMdocPin.Raw)
+	}
+	return result, nil
 }
 
 // discardedAs is n presentations answering queryID discarded for
@@ -1201,6 +1217,9 @@ func (v *Verifier) verifyMdocPresentation(ctx context.Context, cq dcql.Credentia
 		return nil, nil, nil, newError(ReasonInvalidCredential, "verify issuer signed", err)
 	}
 	chain, anchor, err := issuer.CheckAnchored(ctx, verified)
+	if err == nil && req.frozenMdocPin != nil {
+		err = mdoc.CheckPinnedDocumentSigner(verified, req.frozenMdocPin)
+	}
 	if err != nil {
 		return nil, nil, nil, newError(ReasonUntrustedIssuer, "check document signer", err)
 	}
