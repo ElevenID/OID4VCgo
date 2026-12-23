@@ -38,6 +38,13 @@ type FrozenHAIPRequest struct {
 	// singleton mdoc proof with an explicit IssuerAuthorized callback and
 	// external status handling. The result identifies the pin separately.
 	MdocIssuerPinDER []byte
+
+	// MdocIssuerPinsByQuery authorizes exact signer certificates for the
+	// named mdoc queries. Unlike the legacy singleton field, this may
+	// coexist with CA-rooted MdocIssuerKeys and multiple presentations.
+	// Only the configured query and exact DER can select the pin; its
+	// evidence is never a CA path. Do not set both pin fields.
+	MdocIssuerPinsByQuery map[string][][]byte
 }
 
 // VerifyFrozenHAIPResponse verifies a direct-post or DC API response against
@@ -73,8 +80,16 @@ func VerifyFrozenHAIPResponse(ctx context.Context, binding FrozenHAIPRequest, re
 	if req.ResponseEncryptionKey != nil {
 		return VerifyResponseResult{}, errors.New("verifier: frozen HAIP verification accepts only the public response encryption key")
 	}
+	pins := binding.MdocIssuerPinsByQuery
 	if len(binding.MdocIssuerPinDER) != 0 {
-		if err := configureFrozenMdocPin(binding.MdocIssuerPinDER, &req); err != nil {
+		if len(pins) != 0 || req.MdocIssuerKeys != nil ||
+			len(req.Query.Credentials) != 1 || req.Query.Credentials[0].Multiple {
+			return VerifyResponseResult{}, errors.New("verifier: singleton frozen mdoc pin cannot use another issuer source or query")
+		}
+		pins = map[string][][]byte{req.Query.Credentials[0].ID: {binding.MdocIssuerPinDER}}
+	}
+	if len(pins) != 0 {
+		if err := configureFrozenMdocPins(pins, &req); err != nil {
 			return VerifyResponseResult{}, err
 		}
 	}
@@ -91,26 +106,46 @@ func VerifyFrozenHAIPResponse(ctx context.Context, binding FrozenHAIPRequest, re
 	return v.VerifyResponse(ctx, req)
 }
 
-// configureFrozenMdocPin permits only the explicit frozen proof path.
-// A pin cannot satisfy a CA restriction or authorize a status list signer.
-func configureFrozenMdocPin(der []byte, req *VerifyResponseRequest) error {
-	if len(der) > 64*1024 || req.MdocIssuerKeys != nil ||
-		len(req.Query.Credentials) != 1 || req.Query.Credentials[0].Format != mdoc.CredentialFormat ||
-		req.Query.Credentials[0].Multiple || len(req.Query.Credentials[0].TrustedAuthorities) != 0 ||
-		req.IssuerAuthorized == nil || req.AnyIssuerForAnyType ||
+// configureFrozenMdocPins is private to the explicit frozen proof facade.
+// Pins cannot satisfy CA restrictions or authorize a status list signer.
+// Ordinary issuer resolvers, when also present, still pass all of their
+// normal production assurance checks.
+func configureFrozenMdocPins(pins map[string][][]byte, req *VerifyResponseRequest) error {
+	if len(pins) > 64 || req.IssuerAuthorized == nil || req.AnyIssuerForAnyType ||
 		!req.NoStatusCheck || req.Status != nil || req.Accept != nil {
-		return errors.New("verifier: frozen mdoc pin requires an exact singleton proof and external status and issuer authorization")
+		return errors.New("verifier: frozen mdoc pins require external status and explicit issuer authorization")
 	}
-	cert, err := x509.ParseCertificate(bytes.Clone(der))
-	if err != nil || cert.IsCA || len(cert.UnhandledCriticalExtensions) != 0 {
-		return errors.New("verifier: invalid frozen mdoc document signer pin")
+	eligible := make(map[string]bool)
+	for _, query := range req.Query.Credentials {
+		eligible[query.ID] = query.Format == mdoc.CredentialFormat && len(query.TrustedAuthorities) == 0
 	}
-	key, ok := cert.PublicKey.(*ecdsa.PublicKey)
-	if !ok || key.Curve != elliptic.P256() {
-		return errors.New("verifier: frozen mdoc document signer pin must be P-256")
+	resolved := make(map[string]map[string]*x509.Certificate, len(pins))
+	count := 0
+	for id, ders := range pins {
+		if !eligible[id] || len(ders) == 0 || len(ders) > 64-count {
+			return errors.New("verifier: invalid frozen mdoc pin query or count")
+		}
+		count += len(ders)
+		resolved[id] = make(map[string]*x509.Certificate, len(ders))
+		for _, der := range ders {
+			if len(der) == 0 || len(der) > 64*1024 {
+				return errors.New("verifier: invalid frozen mdoc document signer pin")
+			}
+			cert, err := x509.ParseCertificate(bytes.Clone(der))
+			if err != nil || cert.IsCA || len(cert.UnhandledCriticalExtensions) != 0 {
+				return errors.New("verifier: invalid frozen mdoc document signer pin")
+			}
+			key, ok := cert.PublicKey.(*ecdsa.PublicKey)
+			if !ok || key.Curve != elliptic.P256() {
+				return errors.New("verifier: frozen mdoc document signer pin must be P-256")
+			}
+			if resolved[id][string(cert.Raw)] != nil {
+				return errors.New("verifier: duplicate frozen mdoc document signer pin")
+			}
+			resolved[id][string(cert.Raw)] = cert
+		}
 	}
-	req.frozenMdocPin = cert
-	req.MdocIssuerKeys = frozenMdocPinResolver{cert: cert}
+	req.frozenMdocPins = resolved
 	return nil
 }
 

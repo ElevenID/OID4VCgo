@@ -126,10 +126,11 @@ type IssuerAuthorization struct {
 	Claims map[string]any
 }
 
-// anchoredChain is a verified credential's IssuerChain and IssuerAnchor.
+// anchoredChain carries either a verified CA path or an exact authenticated leaf pin.
 type anchoredChain struct {
 	chain  [][]byte
 	anchor []byte
+	pin    []byte
 }
 
 // authorizeIssuer runs req.IssuerAuthorized on a verified presentation.
@@ -139,9 +140,7 @@ func authorizeIssuer(ctx context.Context, req VerifyResponseRequest, cq dcql.Cre
 		return nil
 	}
 	a := IssuerAuthorization{CredentialQueryID: cq.ID, Format: cq.Format, IssuerChain: chain.chain, IssuerAnchor: chain.anchor, Claims: claims}
-	if cq.Format == mdoc.CredentialFormat && req.frozenMdocPin != nil {
-		a.IssuerPin = bytes.Clone(req.frozenMdocPin.Raw)
-	}
+	a.IssuerPin = bytes.Clone(chain.pin)
 	switch cq.Format {
 	case sdjwtvc.CredentialFormat:
 		setSDJWTVCTypes(&a, req, cq, claims)
